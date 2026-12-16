@@ -1,0 +1,54 @@
+# Repro for iPhone
+
+Record a screen walkthrough with optional narration, review it on the phone, and share an MP4 or send it to a paired Repro workspace. Recording, import, playback, annotation, sharing and deletion work without an account or a server.
+
+## Build and sign
+
+Use Xcode 27 or later on a Mac, with the repository checked out in full. Open [Repro.xcodeproj](Repro.xcodeproj) and select the **Repro** scheme. The app compiles [Signal.swift](../shared/Apple/Signal.swift) directly. The project embeds its **ReproBroadcast** extension. There are no third-party iOS packages, project generators or CocoaPods steps.
+
+1. Create an untracked `ios/Config/Local.xcconfig` with your own values. The project defaults to `dev.repro.recorder`, `dev.repro.recorder.broadcast` and `group.dev.repro.recorder`.
+
+   ```xcconfig
+   REPRO_BUNDLE_PREFIX = com.yourcompany
+   DEVELOPMENT_TEAM = YOUR_TEAM_ID
+   ```
+
+2. Enable the same App Group on both identifiers in your Apple developer account and verify **Signing & Capabilities** for both targets. With the example prefix, the group is `group.com.yourcompany.recorder`. You can also set `REPRO_APP_GROUP` to a group already provisioned for both targets. Both targets use the [same entitlement](Config/Repro.entitlements). No team or signing key is checked in.
+3. Select your own iPhone running iOS 18 or later, then build and run. Screen recording requires a physical device. Simulator can exercise the library, Photos importer, playback, sharing and pairing. An unsigned Simulator build without Keychain access holds a test pairing only until the process closes.
+
+## Record and review
+
+1. On iOS 27 or later, tap **Start recording**. In the system screen sharing picker, enable the microphone for narration and approve full-screen capture. Repro uses [ScreenCaptureKit](https://developer.apple.com/documentation/screencapturekit/capturing-screen-content-on-ios) with the screen-capture and audio background modes.
+2. On iOS 18–26, tap the native broadcast control, select **Repro** if prompted, enable the microphone if desired and tap **Start Broadcast**. The [ReplayKit sample handler](https://developer.apple.com/documentation/replaykit/rpbroadcastsamplehandler) writes H.264 and optional AAC to the App Group with AVAssetWriter. Keep the initial orientation during these recordings. Apple deprecated this extension API in iOS 27.
+3. Switch to the app you want to demonstrate. Use the system recording indicator to stop, then return to Repro. On iOS 27 and newer, you can also stop inside Repro. Protected content may be unavailable. The recorder requests the screen and optional microphone only. It does not request another app’s audio.
+4. Open a recording to play it, rename it, add notes and mark up to eight moments. Tap a timestamp to seek. Use the share button to export the MP4, including to Files. **Delete recording** requires confirmation and affects only the local copy. **Import video** uses the system Photos picker and leaves the source untouched. Imports retain their existing audio.
+
+A private App Group folder holds each MP4 and its metadata. The library excludes its folder from backup and publishes each completed take by renaming a staging directory. Incomplete takes are hidden and cleaned up on a later launch. Capture stops with a safety margin before 30 minutes or 1 GiB. A limit-triggered stop saves locally and disables automatic delivery for that clip. The editor caps titles at 160 UTF-16 units, notes at 900, and each marker label at 120. The entire encoded metadata header is limited to 8,000 characters.
+
+## Pair and send
+
+In the web workspace, create a phone pairing for the intended project and destination. On a private network, connect the phone and computer to the same Wi-Fi network and allow Repro local network access. Scan the QR with the iPhone Camera or open the workspace menu and paste the full link. Verify the host and certificate fingerprint when present, then tap **Pair workspace**.
+
+- **Save draft** creates a private draft. **Send to MCP** shares the recording with agents authorized for the project. A **Codex** destination starts a review or allows edits, as shown before sending. A destination with Astra enabled can send frames and narration to OpenAI for paid analysis.
+- By default, each clip stays local. Choose a recording to send it with its title, notes and markers. For automatic delivery, open **On stop** or **Workspace**, choose the paired destination and confirm. **Return to Repro after stopping** and keep it in the foreground until the upload completes. iOS can suspend the process in the background.
+- Automatic sending is limited to new screen recordings started under the current opt-in. Existing clips and imports are excluded. Opting out, changing workspaces or changing the remote destination prevents a pending clip from sending to a new destination. Interrupted transfers require a manual retry and reuse the original recording UUID. A server acceptance receipt confirms receipt, not completion of any downstream task.
+- **Disconnect** removes the device credential from this iPhone. Revoke the phone in the web workspace to invalidate its credential on the server.
+
+The app only accepts the `repro://pair` link with one exact HTTPS origin, a one-time code, and an optional SHA-256 fingerprint of the leaf certificate in DER format. It verifies the pin for self-signed LAN connections, uses the platform trust store without a pin, and refuses redirects. The one-time code is sent only as a bearer header to `POST /capture/pair`. A paired credential lives in the app’s device-only Keychain while unlocked. The broadcast extension cannot read it. The app checks `GET /capture` before streaming the MP4 with `URLSession.uploadTask(with:fromFile:)` to `POST /capture/recordings/<uuid>`. It stops reading a workspace reply if it exceeds 64 KiB.
+
+## Verify from the repository root
+
+```sh
+swift test --package-path ios
+node ios/Tests/Integration/transport.mjs
+xcodebuild -project ios/Repro.xcodeproj -scheme Repro -configuration Debug \
+  -destination 'generic/platform=iOS Simulator' -derivedDataPath ios/.build/simulator \
+  CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+xcodebuild -project ios/Repro.xcodeproj -scheme Repro -configuration Release \
+  -destination 'generic/platform=iOS' -derivedDataPath ios/.build/device \
+  CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+```
+
+Swift Testing runs on the Mac and uses [the synthetic example](../public/example.mp4) to check playable output with and without narration. It also covers invalid links, metadata bounds, stable request IDs, atomic publication and automatic-send consent. The transport test requires Node and OpenSSL. It compiles the actual Swift client and starts a disposable HTTPS listener on loopback to exercise pin matching, system trust rejection, redirects, exact MP4 bytes, retry IDs and destination changes. Neither test captures a screen or microphone, pairs a phone or contacts a live workspace. The example is never bundled into the app.
+
+For a physical smoke test, record a non-sensitive cross-app action with the mic on, stop from the system indicator, and verify playback and narration after returning. Repeat with the mic off. With a disposable draft pairing, confirm that automatic sending leaves old clips and imports local, that a new take arrives once, and that a revoked key leaves a failed upload available for manual retry.

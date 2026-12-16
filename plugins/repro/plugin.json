@@ -1,0 +1,39 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "repro",
+  "version": "0.1.2",
+  "description": "Record a screen, review narrated bugs and send verified fixes back to Repro.",
+  "author": {
+    "name": "Repro"
+  },
+  "keywords": [
+    "video",
+    "feedback",
+    "screen recording",
+    "QA"
+  ],
+  "extensions": {
+    "com.openai": {
+      "onboardingSkill": "./skills/setup/SKILL.md",
+      "interface": {
+        "displayName": "Repro",
+        "shortDescription": "Turn narrated bug reports into verified fixes.",
+        "longDescription": "Open Repro in Codex to record a screen, inspect shared recordings and narration, then report what changed in the current repository.",
+        "developerName": "Repro",
+        "category": "Developer Tools",
+        "capabilities": [
+          "Read",
+          "Write"
+        ],
+        "defaultPrompt": [
+          "Open my Repro inbox using open_repro.",
+          "Review the latest Repro recording for this repository.",
+          "Fix the next queued Repro bug here, verify it and report back."
+        ],
+        "brandColor": "#FF684C",
+        "composerIcon": "./assets/repro.svg",
+        "logo": "./assets/repro.svg"
+      }
+    }
+  }
+}

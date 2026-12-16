@@ -1,0 +1,5 @@
+// Override REPRO_BUNDLE_PREFIX and DEVELOPMENT_TEAM in Local.xcconfig for signing.
+REPRO_BUNDLE_PREFIX = dev.repro
+REPRO_BUNDLE_ID = $(REPRO_BUNDLE_PREFIX).recorder
+REPRO_APP_GROUP = group.$(REPRO_BUNDLE_ID)
+#include? "Local.xcconfig"

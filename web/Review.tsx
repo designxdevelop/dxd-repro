@@ -1,0 +1,251 @@
+import { useEffect, useRef, useState } from 'react'
+import {
+  ArrowDownToLine, ArrowLeft, Check, CheckCircle2, CircleAlert, CopyPlus, Flag, GitBranch, Lock,
+  MessageSquareText, Pencil, RotateCcw, Square, SquareTerminal, Trash2, X,
+} from 'lucide-react'
+import { agentActive, MAX_MARKERS, type Metadata, type Recording, type Workspace } from '../shared/types.ts'
+import { api, message, time } from './api.ts'
+import { DeleteRecording, Status, videoUrl } from './Library.tsx'
+import { Confirmation, IconButton, McpIcon, Spinner } from './ui.tsx'
+
+interface ReviewProps {
+  item: Recording
+  workspace: Workspace
+  back: () => void
+  connect: (project: string) => void
+  connections: () => void
+  notify: (message: string) => void
+  refresh: () => Promise<unknown>
+  makeCopy: () => Promise<void>
+  editing: (dirty: boolean) => void
+}
+
+function metadata({ title, notes, markers, project }: Recording): Metadata {
+  return { title, notes, markers, project }
+}
+
+export function Review({ item, workspace, back, connect, connections, notify, refresh, makeCopy, editing }: ReviewProps) {
+  const video = useRef<HTMLVideoElement>(null)
+  const titleInput = useRef<HTMLInputElement>(null)
+  const markersArea = useRef<HTMLDivElement>(null)
+  const [draft, setDraft] = useState<Metadata>()
+  const [rename, setRename] = useState(false)
+  const [transcript, setTranscript] = useState(false)
+  const [confirm, setConfirm] = useState<'delete' | 'cancel' | 'run' | 'withdraw' | 'share'>()
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [position, setPosition] = useState(0)
+  const fields = draft ?? metadata(item)
+  const path = 'recordings/' + item.id
+  const repository = workspace.repositories.find(repo => repo.project === fields.project)
+  const linked = workspace.connections.some(connection => !connection.project || connection.project === item.project)
+  const example = item.id === 'example'
+  const live = agentActive(item)
+  const ready = item.status !== 'processing' && item.status !== 'failed'
+  const editable = ready && !live && !example && !busy
+  const shared = !!item.sharedAt || item.sendWhenReady
+  const resolved = item.status === 'resolved'
+  const dirty = !!draft && JSON.stringify(draft) !== JSON.stringify(metadata(item))
+  const disabled = !!draft && !fields.title.trim()
+  const seek = (atMs: number) => {
+    if (!video.current) return
+    video.current.currentTime = atMs / 1000
+    setPosition(atMs)
+  }
+  useEffect(() => {
+    editing(dirty)
+    return () => editing(false)
+  }, [dirty, editing])
+  useEffect(() => {
+    if (!rename) return
+    titleInput.current?.select()
+  }, [rename])
+  useEffect(() => {
+    const before = document.title
+    document.title = item.title + ' · Repro'
+    return () => { document.title = before }
+  }, [item.title])
+
+  function change(changes: Partial<Metadata>) {
+    setDraft({ ...fields, ...changes })
+  }
+  const action = async (task: string) => {
+    if (busy) return
+    setError('')
+    setBusy(true)
+    try {
+      if (task === 'copy') return await makeCopy()
+      if (task === 'agent' || task === 'cancel' || task === 'retry') {
+        if (task === 'agent' && draft && dirty) await api(path, 'PATCH', { metadata: fields })
+        await api(path + '/' + task, 'POST', task === 'agent' ? { repositoryId: repository?.id } : undefined)
+      } else {
+        await api(path, 'PATCH', { metadata: dirty ? fields : undefined, action: task === 'save' ? undefined : task })
+      }
+      await refresh()
+      setDraft(undefined)
+      setRename(false)
+      editing(false)
+      if (task === 'save') notify('Changes saved')
+      if (task === 'share') notify('Recording sent to the MCP queue')
+    } catch (error) { setError(message(error)) }
+    finally { setBusy(false); setConfirm(undefined) }
+  }
+
+  const addMarker = () => {
+    const atMs = Math.round((video.current?.currentTime ?? 0) * 1000)
+    change({ markers: [...fields.markers, { atMs, text: '' }] })
+    requestAnimationFrame(() => {
+      const input = markersArea.current?.querySelector<HTMLInputElement>('.moment:last-child input')
+      input?.focus()
+    })
+  }
+
+  const state = item.transcriptState
+  const selectedLine = item.transcript.findLastIndex(line => line.atMs <= position)
+  return <main className="page detail">
+    <div className="detail-top">
+      <button type="button" className="back" onClick={back}><ArrowLeft size={16} />Recordings</button>
+      <div className="inline">
+        {!example && <Status item={item} />}
+        {ready && <a className="icon-button" aria-label="Download MP4" title="Download MP4" download={item.title + '.mp4'}
+          href={videoUrl(item) + '?download=1'}><ArrowDownToLine size={17} /></a>}
+        {!example && <IconButton label="Delete recording" disabled={live || busy} onClick={() => setConfirm('delete')}><Trash2 size={16} /></IconButton>}
+      </div>
+    </div>
+    <div className="detail-heading">
+      {rename ? <input ref={titleInput} value={fields.title} aria-label="Recording title" maxLength={160}
+        onChange={event => change({ title: event.target.value })} onKeyDown={event => {
+          if (event.key === 'Enter' && fields.title.trim()) setRename(false)
+          if (event.key === 'Escape') { change({ title: item.title }); setRename(false) }
+        }} onBlur={() => { if (fields.title.trim()) setRename(false) }} /> : <>
+        <h1>{fields.title}</h1>{editable && <IconButton label="Rename recording" onClick={() => setRename(true)}><Pencil size={16} /></IconButton>}
+        {example && <Status item={item} />}</>}
+    </div>
+    {disabled && <p className="error-text" role="alert">Enter a recording title.</p>}
+    {error && <p className="error-text action-error" role="alert">{error}</p>}
+    <div className="review-grid">
+      <div className="player-column">
+        {ready ? <div className="player-box">
+          <video ref={video} className="player" controls playsInline preload="metadata" aria-label={fields.title}
+            poster={videoUrl(item, 'poster')} src={videoUrl(item)}
+            onTimeUpdate={event => setPosition(Math.round(event.currentTarget.currentTime * 1000))} />
+          {!!fields.markers.length && <div className="cue-strip">
+            {fields.markers.map((marker, index) => <button key={index} type="button"
+              style={{ left: Math.min(100, marker.atMs * 100 / item.durationMs) + '%' }}
+              aria-label={'Jump to marker ' + (index + 1)} title={time(marker.atMs) + ' ' + marker.text}
+              onClick={() => seek(marker.atMs)} />)}
+          </div>}
+        </div> : <div className="player-placeholder">
+          {item.status === 'failed' ? <><CircleAlert /><p>{item.error || 'Could not prepare this video.'}</p>
+            <button type="button" className="secondary" disabled={busy} onClick={() => void action('retry')}><RotateCcw size={15} />Try again</button>
+          </> : <><Spinner /><p>Preparing video…</p></>}
+        </div>}
+
+        {example ? <div className="agent-box">
+          <div className="agent-title"><CopyPlus size={17} /><h2>Try this workflow</h2></div>
+          <p>Save a private copy in this project to edit the notes, run Codex or send it to your MCP inbox.</p>
+          <button type="button" disabled={busy} className="primary" onClick={() => void action('copy')}>
+            {busy ? <Spinner /> : <CopyPlus size={15} />}Save example as draft</button>
+        </div> : <section className="agent-box" aria-label="Agent handoff">
+          <div className="agent-title">
+            {shared ? <McpIcon /> : item.run ? <SquareTerminal size={18} /> : <Lock size={16} />}
+            <h2>{shared ? 'MCP inbox' : item.run ? 'Codex' : 'Private recording'}</h2>
+            {item.run && <span className="agent-mode">{item.run.apply ? 'Local edits' : 'Review only'}</span>}
+          </div>
+          {item.run?.message && <p className={item.run.state === 'failed' ? 'error-text' : ''}>{item.run.message}</p>}
+          {item.run && !item.run.analysis && item.hasAudio && (state === 'failed' || state === 'unavailable') &&
+            <p>No transcript is available. Codex may miss spoken feedback if it can’t read the audio directly.</p>}
+          {live && <p role="status">{item.run?.analysis?.state === 'running' ? 'Astra is reviewing the recording before Codex starts. You can leave this page.'
+            : item.run?.state === 'waiting' && state === 'pending' ? 'Transcribing your feedback locally. Codex will start automatically.'
+            : item.run?.state === 'running' ? 'Codex is working in ' + item.project + '. You can leave this page.' : 'Codex will start when the video and worker are ready.'}</p>}
+          {item.run?.analysis?.state === 'ready' && <details className="agent-reply"><summary>Astra video review</summary><p>{item.run.analysis.text}</p></details>}
+          {item.reply && <div className="agent-reply"><div><MessageSquareText size={15} />Agent reply</div><p>{item.reply}</p></div>}
+          {item.run?.state === 'review' && !resolved && <p>{item.run.apply ? 'Review any local changes in Git, then verify the result.' : 'Review the findings before resolving this recording.'}</p>}
+          {!live && ready && !shared && !item.run && <p>Start Codex in a connected repository or share the recording with your MCP clients.</p>}
+          {shared && item.status === 'queued' && <p>Waiting for an agent. Ask your connected agent to open the Repro inbox.</p>}
+          {item.sendWhenReady && <p>The recording will enter the queue when processing finishes.</p>}
+          {shared && !linked && <p>No connection has access to this project yet. <button type="button" className="text-button" onClick={connections}>Connect an agent</button></p>}
+          <div className="agent-buttons">
+            {live && <button type="button" className="secondary" disabled={busy} onClick={() => setConfirm('cancel')}><Square size={13} />Stop run</button>}
+            {ready && !live && <>
+              {!resolved && (item.sharedAt || item.run?.state === 'review') && <button type="button" className="primary" disabled={busy || disabled}
+                onClick={() => void action('resolve')}><CheckCircle2 size={15} />Mark resolved</button>}
+              {!shared && <>
+                {workspace.localAgent !== 'remote' && <button type="button" className={item.run?.state === 'review' && !resolved ? 'secondary' : 'primary'}
+                  disabled={busy || disabled} onClick={() => repository && workspace.localAgent === 'ready' &&
+                    (!repository.astra || workspace.astra) ? setConfirm('run') : connect(fields.project)}>
+                  <GitBranch size={15} />{!repository ? 'Connect repository' : item.run ? 'Run again' : 'Run Codex'}</button>}
+                <button type="button" className="secondary" disabled={busy || disabled}
+                  onClick={() => item.run?.state === 'review' || item.run?.analysis ? setConfirm('share') : void action('share')}><McpIcon size={16} />Send to MCP</button>
+              </>}
+              {item.sharedAt && item.status !== 'queued' && <button type="button" className="secondary"
+                disabled={busy || disabled} onClick={() => void action('reopen')}><RotateCcw size={15} />Requeue</button>}
+              {shared && <button type="button" className="secondary" disabled={busy || disabled}
+                onClick={() => setConfirm('withdraw')}>Return to drafts</button>}
+            </>}
+          </div>
+        </section>}
+      </div>
+      <aside className="annotations" aria-label="Recording details">
+        <div className="notes">
+          {editable && !shared ? <label>Project<select value={fields.project} onChange={event => change({ project: event.target.value })}>
+            {workspace.projects.map(name => <option value={name} key={name}>{name}</option>)}</select></label> :
+            !example && <div className="subtle">{item.project}</div>}
+          <label>Notes{editable ? <textarea rows={3} value={fields.notes} placeholder="What went wrong? What should happen instead?" maxLength={8000}
+            onChange={event => change({ notes: event.target.value })} /> : <span>{fields.notes || 'No notes.'}</span>}</label>
+        </div>
+        <div className="tabs">
+          <button type="button" aria-pressed={!transcript} onClick={() => setTranscript(false)}>Markers <span>{fields.markers.length}</span></button>
+          <button type="button" aria-pressed={transcript} onClick={() => setTranscript(true)}>Transcript</button>
+        </div>
+        {transcript ? <div className="transcript">
+          {item.transcript.map((line, index) => <button type="button" className={selectedLine === index ? 'playing' : ''}
+            key={index} onClick={() => seek(line.atMs)}>
+            <time>{time(line.atMs)}</time>{line.text}</button>)}
+          {!item.transcript.length && <p className="subtle">{state === 'pending' || !ready ? 'Preparing transcript…' :
+            state === 'failed' ? 'Local transcription failed.' :
+            state === 'silent' ? 'No speech detected.' :
+            'Local transcription is off. See Help to enable Whisper.'}</p>}
+          {['failed', 'unavailable'].includes(state) && item.hasAudio && workspace.transcription && !example && ready &&
+            <button type="button" className="secondary" disabled={busy} onClick={() => void action('retry')}>Transcribe recording</button>}
+        </div> : <>
+          <div className="moments" ref={markersArea}>
+            {fields.markers.map((mark, index) => <div className="moment" key={index}>
+              <button type="button" className="timestamp" title={'Go to ' + time(mark.atMs)} onClick={() => seek(mark.atMs)}><Flag size={12} />{time(mark.atMs)}</button>
+              {editable ? <>
+                <input aria-label={'Marker ' + (index + 1)} maxLength={500} placeholder="Describe this moment" value={mark.text}
+                  onChange={event => change({ markers: fields.markers.map((entry, i) => i === index ? { ...mark, text: event.target.value } : entry) })} />
+                <IconButton label={'Remove marker ' + (index + 1)} onClick={() => change({ markers: fields.markers.filter((_, i) => i !== index) })}><X size={14} /></IconButton>
+              </> : <span>{mark.text || 'Marked moment'}</span>}
+            </div>)}
+            {!fields.markers.length && <p className="subtle">{editable ? 'Pause the video at a moment you want the agent to see.' : 'No markers.'}</p>}
+          </div>
+          {editable && <button type="button" className="secondary add-marker" disabled={fields.markers.length >= MAX_MARKERS} onClick={addMarker}>
+            <Flag size={14} />Add marker at {time(position)}</button>}
+        </>}
+        {dirty && <div className="actions save-row">
+          <button type="button" className="quiet" disabled={busy} onClick={() => { setDraft(undefined); setRename(false) }}>Undo edits</button>
+          <button type="button" disabled={busy || disabled || !editable} className="primary" onClick={() => void action('save')}>
+            {busy ? <Spinner /> : <Check size={15} />}Save changes</button>
+        </div>}
+      </aside>
+    </div>
+    {confirm === 'delete' && <DeleteRecording item={item} close={() => setConfirm(undefined)} done={() => { editing(false); back(); void refresh() }} notify={notify} />}
+    {confirm === 'cancel' && <Confirmation title="Stop Codex?" action="Stop run" close={() => setConfirm(undefined)} confirm={() => action('cancel')}>
+      {item.run?.apply ? 'The run will stop. Any edits already made will stay in the working tree.' : 'The investigation will end and the recording will be kept.'}
+    </Confirmation>}
+    {confirm === 'run' && repository && <Confirmation title="Start Codex?" action="Run Codex" icon={<SquareTerminal size={18} />} danger={false}
+      close={() => setConfirm(undefined)} confirm={() => action('agent')}>
+      Codex will receive the video context and saved notes. It can {repository.apply ? 'edit files in' : 'read'} <strong>{repository.repo}</strong>.
+      {repository.astra && ' Astra will review requested frames and audio first using separately billed API access.'}
+      {repository.model && ' Model · ' + repository.model}{dirty && ' Your changes will be saved.'}
+    </Confirmation>}
+    {confirm === 'share' && <Confirmation title="Send recording to MCP?" action="Send to MCP" danger={false} icon={<McpIcon />}
+      close={() => setConfirm(undefined)} confirm={() => action('share')}>
+      Share the recording, transcript, notes and markers with MCP clients for {fields.project}. This removes the private Codex result from Repro. Local edits will stay in Git.
+    </Confirmation>}
+    {confirm === 'withdraw' && <Confirmation title="Return to drafts?" action="Make private" close={() => setConfirm(undefined)} confirm={() => action('withdraw')}>
+      MCP clients will lose access to this recording. An agent that already downloaded a copy may still be working on it.
+    </Confirmation>}
+  </main>
+}

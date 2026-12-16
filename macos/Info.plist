@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleDisplayName</key><string>Repro</string>
+  <key>CFBundleName</key><string>Repro</string>
+  <key>CFBundleExecutable</key><string>Repro</string>
+  <key>CFBundleIdentifier</key><string>dev.repro.menubar</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
+  <key>CFBundleVersion</key><string>3</string>
+  <key>CFBundleShortVersionString</key><string>0.1.2</string>
+  <key>CFBundleURLTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleURLName</key><string>dev.repro.menubar.record</string>
+      <key>CFBundleURLSchemes</key><array><string>repro</string></array>
+    </dict>
+  </array>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>LSMinimumSystemVersion</key><string>15.0</string>
+  <key>LSUIElement</key><true/>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>Record your narration with the video so the coding agent can hear what went wrong.</string>
+  <key>NSCameraUsageDescription</key>
+  <string>macOS treats the screen of a USB-connected iPhone or iPad as a camera. Repro uses this access for the connected screen only.</string>
+  <key>NSLocalNetworkUsageDescription</key>
+  <string>Receive recordings from phones you pair with this Mac over Wi-Fi.</string>
+  <key>NSAudioCaptureUsageDescription</key>
+  <string>Include computer audio when you turn it on for a screen recording.</string>
+  <key>NSAppTransportSecurity</key>
+  <dict><key>NSAllowsLocalNetworking</key><true/></dict>
+</dict>
+</plist>

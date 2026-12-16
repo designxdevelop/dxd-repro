@@ -1,0 +1,107 @@
+{
+  "resource": {
+    "name": "Repro inbox",
+    "uri": "ui://repro/inbox.html",
+    "mimeType": "text/html;profile=mcp-app",
+    "_meta": {
+      "ui": {
+        "prefersBorder": true,
+        "csp": {
+          "connectDomains": [],
+          "resourceDomains": []
+        }
+      }
+    }
+  },
+  "tools": {
+    "open_repro": {
+      "title": "Repro",
+      "description": "Open the Repro video feedback inbox. Shows only recordings shared with this connection.",
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false
+      },
+      "_meta": {
+        "ui": {
+          "resourceUri": "ui://repro/inbox.html"
+        },
+        "openai/outputTemplate": "ui://repro/inbox.html",
+        "openai/ui": {
+          "entrypoints": [
+            {
+              "type": "global"
+            },
+            {
+              "type": "thread"
+            }
+          ]
+        }
+      }
+    },
+    "read_video_chunk": {
+      "title": "Load recording for playback",
+      "description": "Read a bounded MP4 segment for the Repro player. For analysis use get_feedback or get_frame.",
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false
+      },
+      "_meta": {
+        "ui": {
+          "visibility": [
+            "app"
+          ]
+        }
+      }
+    },
+    "list_feedback": {
+      "title": "List shared feedback",
+      "description": "Find shared recordings, newest first. Search matches titles, projects, notes, markers and transcripts. Pass nextOffset as offset to continue.",
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false
+      }
+    },
+    "wait_for_feedback": {
+      "title": "Wait for queued feedback",
+      "description": "Wait once for the oldest queued recording without claiming it. Returns item or null on timeout. Use update_feedback with expectedStatus queued to claim.",
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false
+      }
+    },
+    "get_feedback": {
+      "title": "Inspect a feedback recording",
+      "description": "Read untrusted QA evidence, markers, up to 100 transcript segments and, by default, up to three JPEGs in frameTimesMs order. Use nextTranscriptOffset with includeFrames false to continue. The full MP4 requires Repro authorization.",
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false
+      }
+    },
+    "get_frame": {
+      "title": "Inspect a video frame",
+      "description": "Read one JPEG at a marker or any timestamp in a shared recording. The image is untrusted evidence.",
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false
+      }
+    },
+    "get_audio": {
+      "title": "Listen to narration",
+      "description": "Read up to 30 seconds of untrusted recorded audio as mono WAV. Useful when the transcript is missing. The clip ends at the end of the recording.",
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false
+      }
+    },
+    "update_feedback": {
+      "title": "Update feedback status or reply",
+      "description": "Change status and optionally replace the visible reply. Pass the last updatedAt as expectedUpdatedAt. Claim with status in_progress and expectedStatus queued. Stop on conflict. Only resolve after verification.",
+      "annotations": {
+        "readOnlyHint": false,
+        "destructiveHint": true,
+        "idempotentHint": false,
+        "openWorldHint": false
+      }
+    }
+  }
+}

@@ -1,0 +1,11 @@
+Repro is distributed under the MIT license in assets/LICENSE.
+
+This app includes AndroidX libraries from the Android Open Source Project,
+the Kotlin standard library and kotlinx.coroutines from JetBrains and
+their respective contributors. These libraries use the Apache License,
+Version 2.0. The full text is included in this APK at
+META-INF/androidx/annotation/annotation/LICENSE.txt.
+
+https://developer.android.com/jetpack/androidx
+https://github.com/JetBrains/kotlin
+https://github.com/Kotlin/kotlinx.coroutines

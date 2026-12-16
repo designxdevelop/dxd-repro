@@ -1,0 +1,58 @@
+{
+  "name": "repro-feedback",
+  "version": "0.1.2",
+  "description": "Narrated screen recordings for coding agents over MCP",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=24.2.0"
+  },
+  "scripts": {
+    "dev": "node --env-file-if-exists=.env --import tsx server/index.ts --dev",
+    "build": "npm run check && vite build",
+    "start": "node --env-file-if-exists=.env --import tsx server/index.ts",
+    "setup:whisper": "node --env-file-if-exists=.env --import tsx scripts/setup-whisper.mjs",
+    "setup:android-usb": "node scripts/setup-android-usb.mjs",
+    "check": "tsc --noEmit",
+    "test": "node --import tsx --test tests/*.test.ts",
+    "test:e2e": "playwright test",
+    "verify": "npm run build && npm test && npm run test:e2e",
+    "mac:build": "npm run build && node scripts/build-mac.mjs",
+    "mac:test": "swift test --package-path macos",
+    "mac:smoke": "REPRO_PACKAGED_TEST=1 swift test --package-path macos --filter packagedStopToAgent",
+    "mac:integration": "node --test scripts/test-mac-bundle.mjs",
+    "agent": "node --import tsx scripts/agent.ts",
+    "plugin:install": "node scripts/install-plugin.mjs",
+    "web:build": "npm run build && node scripts/build-web.mjs",
+    "ios:simulator": "node scripts/build-ios-simulator.mjs",
+    "mac:media": "bash scripts/build-mac-media.sh",
+    "mac:release": "npm run build && node scripts/build-mac.mjs --release"
+  },
+  "dependencies": {
+    "@fontsource-variable/geist": "^5.3.1",
+    "@fontsource-variable/geist-mono": "^5.3.1",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "express": "^5.3.0",
+    "idb": "^8.0.4",
+    "lucide-react": "^1.92.0",
+    "qrcode.react": "^4.2.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "tsx": "^4.23.16",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
+    "@playwright/test": "^1.66.0",
+    "@types/express": "^5.0.6",
+    "@types/node": "^24.19.5",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "esbuild": "^0.28.2",
+    "prettier": "^3.10.3",
+    "typescript": "^7.0.2",
+    "vite": "^8.4.4"
+  }
+}

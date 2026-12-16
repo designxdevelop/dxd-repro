@@ -1,0 +1,422 @@
+import SwiftUI
+import ReproVisuals
+
+private struct ActionButton: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.system(size: 14, weight: .semibold))
+            .frame(maxWidth: .infinity, minHeight: 40)
+            .foregroundStyle(.black)
+            .background(Color.coral, in: .rect(cornerRadius: 10))
+            .opacity(enabled ? (configuration.isPressed ? 0.8 : 1) : 0.55)
+    }
+}
+
+private struct RowLabel: View {
+    let text: String
+    let icon: String
+    var body: some View {
+        HStack(spacing: 5) {
+            Image(systemName: icon).imageScale(.medium).frame(width: 16)
+            Text(text).lineLimit(1).minimumScaleFactor(0.92)
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary)
+        }
+        .font(.system(size: 13, weight: .medium))
+        .padding(.horizontal, 8).frame(height: 34)
+        .background(.white.opacity(0.028), in: .rect(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(.white.opacity(0.115)))
+        .contentShape(Rectangle())
+    }
+}
+
+struct RecorderMenu: View {
+    @Bindable var model: Recorder
+    @State private var selectedFolder: URL?
+    @State private var apply = false
+    @State private var astra = false
+    @State private var repoName = ""
+    @State private var password = ""
+    @State private var showNotes = false
+    @State private var confirmDiscard = false
+    @State private var confirmAndroidTools = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            if let folder = selectedFolder, !model.screenRequested { connection(folder) }
+            else {
+                meter
+                VStack(alignment: .leading, spacing: 13) {
+                    if model.phase == .idle {
+                        selection
+                        notices
+                    } else {
+                        liveControls
+                    }
+                }
+                .padding(16)
+                .background(Color.panel)
+                if !model.working { footer }
+            }
+        }
+        .frame(width: 356)
+        .fixedSize(horizontal: false, vertical: true)
+        .background(Color.ink)
+        .preferredColorScheme(.dark)
+        .tint(.coral)
+        .buttonStyle(.plain)
+        .environment(\.colorScheme, .dark)
+    }
+
+    private var header: some View {
+        HStack(spacing: 7) {
+            ReproMark().fill(Color.coral, style: FillStyle(eoFill: true)).frame(width: 20, height: 20)
+            Text("Repro").font(.system(size: 18, weight: .semibold)).tracking(-0.65)
+            Text("/").foregroundStyle(.tertiary).font(.system(size: 16))
+            if model.working {
+                Text(model.project).foregroundStyle(.secondary).lineLimit(1)
+            } else {
+                Menu {
+                    ForEach(model.workspace?.projects ?? [], id: \.self) { project in
+                        Button { model.choose(project: project) } label: {
+                            if model.project == project { Label(project, systemImage: "checkmark") } else { Text(project) }
+                        }
+                    }
+                    Divider()
+                    Button("Connect repository…", action: pickFolder)
+                } label: {
+                    HStack(spacing: 5) {
+                        Text(model.workspace == nil ? "On this Mac" : model.project)
+                            .lineLimit(1).truncationMode(.middle)
+                        Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
+                    }.foregroundStyle(.white.opacity(0.72))
+                }
+                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize(horizontal: false, vertical: true)
+                .disabled(model.workspace == nil || selectedFolder != nil)
+            }
+            Spacer(minLength: 5)
+            if !model.working {
+                Button { model.open("setup/devices") } label: {
+                    Image(systemName: "iphone").frame(width: 22, height: 24)
+                }
+                .help("Pair iPhone or Android").accessibilityLabel("Pair phone").disabled(model.workspace == nil)
+                Menu {
+                    Button("Open library") { model.open() }.disabled(model.workspace == nil)
+                    Button("Connect repository…", action: pickFolder)
+                    Button("Manage repositories…") { model.open("setup/repository") }.disabled(model.workspace == nil)
+                    Button("Codex & MCP…") { model.open("setup/codex") }.disabled(model.workspace == nil)
+                    Button("Pair phone…") { model.open("setup/devices") }.disabled(model.workspace == nil)
+                    Divider()
+                    Button("Show local recordings") { model.reveal() }
+                    Button("Refresh workspace") { Task { await model.refresh() } }
+                    Divider()
+                    Button("About Repro", action: about)
+                    Button("Quit Repro") { NSApplication.shared.terminate(nil) }.keyboardShortcut("q")
+                } label: {
+                    Image(systemName: "ellipsis.circle").font(.system(size: 16)).frame(width: 23, height: 24)
+                }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize()
+                    .accessibilityLabel("More options")
+            }
+        }
+        .padding(.horizontal, 16).frame(height: 51)
+        .background(Color.panel)
+        .overlay(alignment: .bottom) { Divider() }
+    }
+
+    private var meter: some View {
+        ZStack {
+            Trace()
+            VStack(spacing: 4) {
+                Text(model.working ? model.elapsedLabel : "00:00")
+                    .font(.system(size: 40, weight: .medium)).tracking(-1.5).monospacedDigit()
+                HStack(spacing: 5) {
+                    Circle().fill(model.active ? Color.coral : Color.gray).frame(width: 5, height: 5)
+                    Text(model.status).font(.system(size: 11)).foregroundStyle(.white.opacity(0.71))
+                }
+            }.offset(y: -8)
+        }
+        .frame(height: 137)
+        .overlay(alignment: .bottom) { Divider() }
+    }
+
+    @ViewBuilder private var selection: some View {
+        if model.signIn {
+            HStack {
+                SecureField("Workspace password", text: $password).onSubmit(login)
+                Button("Unlock", action: login).buttonStyle(.bordered).disabled(password.isEmpty)
+            }
+        }
+        HStack(spacing: 9) {
+            if model.screenRequested {
+                Label("Screen or window", systemImage: Source.display.symbol)
+                    .fontWeight(.medium).frame(maxWidth: .infinity, alignment: .leading)
+            } else {
+                Menu {
+                    ForEach(Source.allCases) { source in
+                        Button { model.source = source } label: { Label(source.title, systemImage: source.symbol) }
+                    }
+                } label: { RowLabel(text: model.source.title, icon: model.source.symbol) }
+                    .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).accessibilityLabel("Recording source")
+            }
+            Menu {
+                Toggle("Mac microphone", isOn: $model.microphone)
+                if !model.source.isUSB { Toggle("Computer audio", isOn: $model.computerAudio) }
+            } label: {
+                RowLabel(text: model.microphone ? "Mic on" : "Mic off",
+                         icon: model.microphone ? "mic" : "mic.slash")
+            }
+            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).frame(width: 110)
+            .accessibilityLabel("Audio inputs")
+        }
+        if model.screenRequested {
+            Text(model.computerAudio ? "Sharing starts recording with computer audio." : "Recording starts when you share.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        } else if model.source != .display || (model.computerAudio && !model.source.isUSB) {
+            Text(model.needsAndroidTool ? "Android USB uses scrcpy and adb. Install them for Repro or record a mirrored window."
+                 : model.source.help + (model.computerAudio && !model.source.isUSB ? " Computer audio is on." : ""))
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+        HStack {
+            Text("On stop").foregroundStyle(.secondary)
+            Spacer()
+            Menu {
+                Button("Run Codex") {
+                    if model.canRun { model.choose(delivery: .codex) }
+                    else if model.binding == nil { pickFolder() }
+                    else { model.open("setup/repository") }
+                }
+                Button("Send to MCP") { model.choose(delivery: .mcp) }
+                Button("Save draft") { model.choose(delivery: .draft) }
+            } label: {
+                RowLabel(text: model.modeLabel,
+                         icon: model.delivery == .codex ? "terminal" : model.delivery == .mcp ? "cable.connector" : "doc")
+            }
+            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).frame(width: 212)
+            .disabled(model.offline).accessibilityLabel("On stop")
+        }
+        if model.screenRequested && !model.offline {
+            Text(model.destinationNotice).font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        } else if let repo = model.binding, model.delivery == .codex {
+            Label(repo.apply ? "Codex can edit local files" : "Codex will review without editing", systemImage: "folder")
+                .font(.caption).foregroundStyle(.secondary).help(repo.repo)
+        } else if model.delivery == .mcp {
+            Text("Agents connected to \(model.project) can read this clip.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        if showNotes || !model.notes.isEmpty {
+            TextField("What needs fixing?", text: $model.notes, axis: .vertical)
+                .textFieldStyle(.roundedBorder).lineLimit(2...4)
+                .onChange(of: model.notes) { _, text in if text.count > 4000 { model.notes = String(text.prefix(4000)) } }
+        }
+        if model.needsAndroidTool {
+            Button { confirmAndroidTools = true } label: {
+                Label(model.installingTools ? "Installing Android USB tools…" : "Install Android USB tools",
+                      systemImage: "arrow.down.circle")
+            }
+            .buttonStyle(ActionButton()).disabled(model.installingTools)
+            .alert("Install Android USB tools?", isPresented: $confirmAndroidTools) {
+                Button("Cancel", role: .cancel) {}
+                Button("Install") { Task { await model.installAndroidTools() } }
+            } message: {
+                Text("Download scrcpy 5.1 from Genymobile’s GitHub release, verify its checksum and save it in Repro’s Application Support folder. This won’t access a phone.")
+            }
+        } else {
+            let choice = model.confirmation
+            Button { Task { await model.start(confirmed: choice) } } label: {
+                Label(model.screenRequested ? "Choose screen or window" : "Start recording", systemImage: "record.circle")
+            }
+            .buttonStyle(ActionButton()).disabled(model.loading)
+            if model.screenRequested {
+                Button("Cancel", role: .cancel) {
+                    model.dismissScreenRequest()
+                    model.hidePanel()
+                }.keyboardShortcut(.cancelAction).frame(maxWidth: .infinity)
+            }
+        }
+    }
+
+    @ViewBuilder private var notices: some View {
+        if let error = model.error {
+            HStack {
+                Text(error).foregroundStyle(Color.coral).font(.caption).fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                Button("Retry") { Task { await model.refresh() } }.font(.caption)
+            }
+        } else if let workspace = model.workspace, !workspace.media {
+            Text("Recordings stay on this Mac. Install FFmpeg and restart Repro for the library and agent handoff.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        if let notice = model.notice { Text(notice).font(.caption).foregroundStyle(.secondary) }
+        if !model.pending.isEmpty {
+            Divider()
+            HStack {
+                Menu {
+                    Button("Open folder") { model.reveal() }
+                    Divider()
+                    ForEach(model.pending) { take in
+                        Button(take.project + " · " + take.title) { model.reveal(take) }
+                    }
+                } label: {
+                    Label("Saved on Mac (\(model.pending.count))", systemImage: "folder")
+                }.menuStyle(.button).buttonStyle(.plain).fixedSize()
+                Spacer()
+                if !model.retryable.isEmpty {
+                    Menu("Retry") {
+                        ForEach(model.retryable) { take in
+                            Button(take.delivery.label + " · " + take.project + " · " + take.title) { model.send(take) }
+                        }
+                    }.menuStyle(.button).buttonStyle(.plain).fixedSize()
+                }
+            }.font(.caption)
+        }
+    }
+
+    @ViewBuilder private var liveControls: some View {
+        if model.active {
+            HStack {
+                Label(model.modeLabel, systemImage: model.source.symbol)
+                Spacer()
+                let count = model.current?.markers.count ?? 0
+                Text(count == 1 ? "1 mark" : "\(count) marks").foregroundStyle(.secondary)
+            }
+            TextField("Add a note to this moment", text: $model.markerText)
+                .onSubmit { model.mark() }.textFieldStyle(.roundedBorder)
+            HStack {
+                Button { model.mark() } label: { Label("Mark", systemImage: "flag") }
+                    .buttonStyle(.bordered).controlSize(.large)
+                    .disabled((model.current?.markers.count ?? 0) >= 100)
+                Button { model.stop() } label: { Label("Stop recording", systemImage: "stop.fill") }
+                    .buttonStyle(ActionButton())
+            }
+            HStack {
+                Text(model.shortcuts ? "⌃⇧M  Mark      ⌃⇧R  Stop" : "Right-click the timer to mark")
+                    .font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button("Discard") { confirmDiscard = true }.font(.caption)
+                    .confirmationDialog("Discard this recording?", isPresented: $confirmDiscard) {
+                        Button("Discard recording", role: .destructive) { model.stop(discard: true) }
+                        Button("Keep recording", role: .cancel) {}
+                    }
+            }
+        } else if model.phase == .selecting {
+            HStack {
+                Text(model.source.title)
+                Spacer()
+                Button("Cancel") { model.stop(discard: true) }.buttonStyle(.bordered)
+            }
+        } else if model.phase == .sending {
+            ProgressView(value: model.progress).tint(.coral)
+        } else {
+            Label("Finishing your recording…", systemImage: "film")
+        }
+    }
+
+    private var footer: some View {
+        VStack(spacing: 12) {
+            if let latest = model.latest {
+                Button { model.open("recordings/" + latest.id) } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: latest.running ? "hourglass" : "play.rectangle").foregroundStyle(.secondary)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(latest.title).lineLimit(1).fontWeight(.medium)
+                            Text(latest.summary).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+                    }.contentShape(Rectangle())
+                }
+                Divider()
+            }
+            HStack {
+                if model.binding == nil && !model.offline {
+                    Button(action: pickFolder) { Label("Connect repo", systemImage: "point.3.connected.trianglepath.dotted") }
+                } else {
+                    Button { model.open("setup/codex") } label: { Label("Codex & MCP", systemImage: "powerplug") }
+                        .disabled(model.workspace == nil)
+                }
+                Spacer()
+                Button { showNotes.toggle() } label: { Image(systemName: "square.and.pencil") }
+                    .accessibilityLabel("Add feedback notes").help("Add feedback notes")
+                Button { model.open() } label: { Label("Library", systemImage: "rectangle.stack") }
+                    .disabled(model.workspace == nil).padding(.leading, 9)
+            }.font(.system(size: 12, weight: .medium)).foregroundStyle(.white.opacity(0.78))
+        }.padding(.vertical, 14).padding(.horizontal, 16)
+    }
+
+    private func about() {
+        model.hidePanel()
+        let credits = NSMutableAttributedString(string: "FFmpeg and FFprobe run as separate programs under the GNU LGPL 2.1 or later.\n")
+        let source = URL(string: "https://designxdevelop.com/repro/downloads/ffmpeg-9.1.tar.xz")!
+        credits.append(NSAttributedString(string: "FFmpeg source", attributes: [.link: source]))
+        if let license = Bundle.main.url(forResource: "FFmpeg", withExtension: "txt", subdirectory: "Licenses") {
+            credits.append(NSAttributedString(string: "   ·   "))
+            credits.append(NSAttributedString(string: "License", attributes: [.link: license]))
+        }
+        NSApp.activate()
+        NSApp.orderFrontStandardAboutPanel(options: [.credits: credits])
+    }
+
+    private func login() {
+        let value = password
+        password = ""
+        Task { await model.login(value) }
+    }
+
+    private func pickFolder() {
+        guard model.workspace?.localAgent == "ready" else {
+            if model.workspace != nil { model.open("setup/repository") }
+            return
+        }
+        let picker = NSOpenPanel()
+        picker.canChooseFiles = false
+        picker.canChooseDirectories = true
+        picker.allowsMultipleSelection = false
+        picker.canCreateDirectories = false
+        picker.message = "Choose the root of a Git repository you trust."
+        picker.prompt = "Choose repository"
+        model.hidePanel()
+        NSApp.activate()
+        if picker.runModal() == .OK, let url = picker.url {
+            selectedFolder = url
+            repoName = url.lastPathComponent
+            apply = false
+            astra = false
+            model.error = nil
+        }
+        model.openPanel()
+    }
+
+    private func connection(_ url: URL) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("Connect repository").font(.title3.weight(.semibold))
+            Text(url.path).lineLimit(3).truncationMode(.middle).font(.caption).foregroundStyle(.secondary)
+            TextField("Project name", text: $repoName).textFieldStyle(.roundedBorder)
+            Toggle("Allow local edits", isOn: $apply).toggleStyle(.switch)
+            Text(apply ? "Use a clean working tree. Review the changes in Git before committing." :
+                         "Codex will investigate and reply without editing files.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if model.workspace?.astra == true {
+                Toggle("Astra video review", isOn: $astra).toggleStyle(.switch)
+                if astra {
+                    Text("Send requested frames and audio to OpenAI using separately billed API access.")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Text("On Stop, Repro starts Codex in this folder. Recording content and code may go to your model provider.")
+                .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if let error = model.error { Text(error).font(.caption).foregroundStyle(Color.coral) }
+            Button(apply ? "Connect & allow edits" : "Connect for review") {
+                Task {
+                    await model.link(url, project: repoName, apply: apply, astra: astra)
+                    if model.error == nil { selectedFolder = nil }
+                }
+            }
+            .buttonStyle(ActionButton())
+            .disabled(model.loading || repoName.trimmingCharacters(in: .whitespaces).isEmpty || repoName.utf16.count > 100)
+            Button("Cancel") { selectedFolder = nil; model.error = nil }.frame(maxWidth: .infinity)
+        }.padding(18)
+    }
+}

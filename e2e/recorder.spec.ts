@@ -1,0 +1,192 @@
+import { expect, type Page } from '@playwright/test'
+import { readFile } from 'node:fs/promises'
+import { join, resolve } from 'node:path'
+import { test, repository, screenshot, syntheticMedia } from './workspace.ts'
+
+const button = (page: Page, name: string) => page.getByRole('button', { name, exact: !['Select project', 'Microphone', 'On stop'].includes(name) })
+
+test('Stop launches Codex once in the chosen repo with a real MP4, audio, markers and images', async ({ page, setup }) => {
+  await syntheticMedia(page)
+  await page.goto(setup.origin)
+  await repository(page, setup.repo)
+  await page.reload()
+  await expect(button(page, 'On stop')).toHaveText('Run Codex')
+  const firstChunk = page.waitForResponse(response => response.request().method() === 'PUT' && response.url().includes('/api/uploads/'))
+  await page.keyboard.press('r')
+  await expect(button(page, 'Stop recording')).toBeVisible()
+  await expect(page.getByLabel('Shared screen preview')).toBeVisible()
+  await expect(button(page, 'Connect repo')).toHaveCount(0)
+  await expect(button(page, 'Select project')).toBeDisabled()
+  await button(page, 'Mute microphone').click()
+  await button(page, 'Unmute microphone').click()
+  expect((await firstChunk).ok()).toBeTruthy()
+  expect((await setup.read()).recordings).toHaveLength(0)
+  await button(page, 'Pause recording').click()
+  await expect(page.getByRole('heading', { name: 'Recording paused' })).toBeVisible()
+  await button(page, 'Resume recording').click()
+  await page.keyboard.press('m')
+  await expect(page.getByText('1 marked')).toBeVisible()
+  await screenshot(page, 'live')
+  await button(page, 'Stop recording').click()
+  await expect(page.getByText('Verified the supplied recording in Storefront.')).toBeVisible({ timeout: 14000 })
+  await expect(page.getByText('Ready for review')).toBeVisible()
+  const streamsEnded = await page.evaluate(() => (window as unknown as { testStreams: MediaStream[] }).testStreams.every(stream => !stream.active))
+  expect(streamsEnded).toBe(true)
+  const workspace = await setup.read()
+  expect(workspace.recordings).toHaveLength(1)
+  const [item] = workspace.recordings
+  expect(item).toMatchObject({ source: 'screen', project: 'Storefront', hasAudio: true, sharedAt: null, run: { state: 'review', apply: false } })
+  expect(item.durationMs).toBeGreaterThan(800)
+  expect(item.markers).toHaveLength(1)
+  const calls = (await readFile(join(setup.root, 'calls.jsonl'), 'utf8')).trim().split('\n')
+  expect(calls).toHaveLength(1)
+  const call = JSON.parse(calls[0])
+  expect(call).toMatchObject({ cwd: setup.repo, model: 'test-model', sandbox: 'read-only' })
+  expect(call.prompt).toContain('video.mp4')
+  expect(call.prompt).toContain('"atMs":' + item.markers[0].atMs)
+  await screenshot(page, 'reply')
+  await button(page, 'Mark resolved').click()
+  await expect(page.getByText('Resolved', { exact: true })).toBeVisible()
+})
+
+test('native stop-sharing saves a draft, and discard leaves no agent run or recording', async ({ page, setup }) => {
+  await syntheticMedia(page)
+  await page.goto(setup.origin)
+  await button(page, 'Microphone').click()
+  await button(page, 'Off').click()
+  await page.getByRole('button', { name: /Start recording/ }).click()
+  await expect(button(page, 'Stop recording')).toBeVisible()
+  await button(page, 'Discard recording').click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Discard' }).click()
+  await expect(page.getByRole('heading', { name: 'New recording' })).toBeVisible()
+  expect((await setup.read()).recordings).toHaveLength(0)
+  await page.getByRole('button', { name: /Start recording/ }).click()
+  await expect(button(page, 'Stop recording')).toBeVisible()
+  await expect(page.locator('.elapsed')).toHaveText('00:01')
+  await page.evaluate(() => {
+    const stream = (window as unknown as { testStreams: MediaStream[] }).testStreams.at(-1)!
+    const track = stream.getVideoTracks()[0]
+    track.stop()
+    track.dispatchEvent(new Event('ended'))
+  })
+  await expect(page.getByText('Private recording', { exact: true })).toBeVisible()
+  await expect(page.getByText('Draft', { exact: true })).toBeVisible()
+  const [item] = (await setup.read()).recordings
+  expect(item).toMatchObject({ status: 'draft', hasAudio: false, sharedAt: null })
+  expect(item.run).toBeUndefined()
+})
+
+test('upload requires explicit handoff and edits stop at the clean repo boundary', async ({ page, setup }) => {
+  await page.goto(setup.origin)
+  await repository(page, setup.repo, true)
+  await page.locator('input[type=file]').setInputFiles(resolve('public/example.mp4'))
+  await page.getByLabel('Recording title').fill('Quantity is wrong')
+  await page.getByLabel('Notes').fill('Expected $64, but it shows $32.')
+  expect((await setup.read()).recordings).toHaveLength(0)
+  await button(page, 'Upload & run Codex').click()
+  await expect(page.getByText('Ready for review')).toBeVisible({ timeout: 12000 })
+  expect(await readFile(join(setup.repo, 'test-result.txt'), 'utf8')).toBe('review me')
+  await button(page, 'Run again').click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Run Codex' }).click()
+  await expect(page.getByText(/Codex could not finish/)).toBeVisible()
+  const calls = (await readFile(join(setup.root, 'calls.jsonl'), 'utf8')).trim().split('\n')
+  expect(calls).toHaveLength(1)
+  expect(JSON.parse(calls[0]).sandbox).toBe('workspace-write')
+})
+
+test('a user can stop an in-flight run and continue with their private recording', async ({ page, setup }) => {
+  await page.goto(setup.origin)
+  await repository(page, setup.repo)
+  await page.locator('input[type=file]').setInputFiles(resolve('public/example.mp4'))
+  await page.getByLabel('Notes').fill('TEST_HOLD')
+  await button(page, 'Upload & run Codex').click()
+  await expect(page.getByText('Running Codex')).toBeVisible()
+  await expect.poll(() => readFile(join(setup.root, 'calls.jsonl'), 'utf8').catch(() => '')).toContain('TEST_HOLD')
+  await button(page, 'Stop run').click()
+  await page.getByRole('dialog').getByRole('button', { name: 'Stop run' }).click()
+  await expect(page.getByText(/Run stopped/)).toBeVisible()
+  expect((await setup.read()).recordings[0]).toMatchObject({ run: { state: 'cancelled' }, status: 'draft', reply: null })
+})
+
+
+test('MCP on Stop queues the clip without starting a local agent, with independent settings per project', async ({ page, setup }) => {
+  await syntheticMedia(page)
+  await page.goto(setup.origin)
+  await repository(page, setup.repo)
+  await button(page, 'On stop').click()
+  await page.getByRole('button', { name: /Send to MCP/ }).click()
+  await button(page, 'Queue anyway').click()
+  await page.reload()
+  await expect(button(page, 'On stop')).toHaveText('Send to MCP')
+  await page.keyboard.press('r')
+  await expect(page.locator('.elapsed')).toHaveText('00:01')
+  await button(page, 'Stop recording').click()
+  await expect(page.getByText('Queued', { exact: true })).toBeVisible()
+  const [item] = (await setup.read()).recordings
+  expect(item.status).toBe('queued')
+  expect(item.project).toBe('Storefront')
+  expect(item.sharedAt).toBeTruthy()
+  expect(item.run).toBeUndefined()
+  await expect(readFile(join(setup.root, 'calls.jsonl'))).rejects.toThrow(/ENOENT/)
+  await button(page, 'Recordings').click()
+  await button(page, 'Select project').click()
+  await button(page, 'General').click()
+  await expect(button(page, 'On stop')).toHaveText('Save draft')
+  await button(page, 'Select project').click()
+  await page.getByRole('button', { name: /Storefront/ }).click()
+  await expect(button(page, 'On stop')).toHaveText('Send to MCP')
+})
+
+test('permission denial releases the shared screen and never saves or dispatches a partial report', async ({ page, setup }) => {
+  await page.addInitScript(() => {
+    const denied = async () => { throw new DOMException('No access', 'NotAllowedError') }
+    let attempt = 0
+    const media = navigator.mediaDevices
+    Object.defineProperty(media, 'getDisplayMedia', { value: async () => {
+      if (++attempt === 1) return denied()
+      const stream = document.createElement('canvas').captureStream()
+      Object.assign(window, { sharedStream: stream })
+      return stream
+    } })
+    Object.defineProperty(media, 'getUserMedia', { value: denied })
+  })
+  await page.goto(setup.origin)
+  await repository(page, setup.repo)
+  await page.keyboard.press('r')
+  await expect(page.getByText(/No screen shared/)).toBeVisible()
+  await page.keyboard.press('r')
+  await expect(page.getByText(/Microphone unavailable/)).toBeVisible()
+  expect(await page.evaluate(() => (window as unknown as {sharedStream: MediaStream}).sharedStream.active)).toBe(false)
+  expect((await setup.read()).recordings).toHaveLength(0)
+  await expect(button(page, 'Select project')).toBeEnabled()
+})
+
+test('losing the Stop acknowledgement reconciles the saved recording without a second launch or misleading draft controls', async ({ page, setup }) => {
+  await page.goto(setup.origin)
+  await repository(page, setup.repo)
+  let requests = 0
+  await page.route('**/api/uploads/**', async route => {
+    const req = route.request()
+    if (req.url().endsWith('/complete')) {
+      const response = await route.fetch()
+      expect(response.status()).toBe(202)
+      requests++
+      return route.abort()
+    }
+    if (requests && req.method() === 'GET') return route.abort()
+    return route.fallback()
+  })
+  await page.locator('input[type=file]').setInputFiles(resolve('public/example.mp4'))
+  await button(page, 'Upload & run Codex').click()
+  await expect(button(page, 'Check status')).toBeVisible()
+  await expect(button(page, 'Save draft')).toHaveCount(0)
+  await expect(button(page, 'Discard upload')).toHaveCount(0)
+  await page.unroute('**/api/uploads/**')
+  await button(page, 'Check status').click()
+  await expect(page.getByText(/Already saved/)).toBeVisible()
+  await expect(page.getByText('Ready for review')).toBeVisible()
+  expect(requests).toBe(1)
+  const calls = await readFile(join(setup.root,'calls.jsonl'), 'utf8')
+  expect(calls.trim().split('\n')).toHaveLength(1)
+  expect((await setup.read()).recordings).toHaveLength(1)
+})

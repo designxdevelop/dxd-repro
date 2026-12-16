@@ -1,0 +1,319 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Repro</title>
+<style>
+:root{font:14px/1.45 -apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;color-scheme:dark;--bg:#161618;--ink:#f5f4f3;--muted:#a7a5a5;--line:#323235;--over:#242427;--accent:#ff775e}
+:root.light{color-scheme:light;--bg:#fff;--ink:#181819;--muted:#676568;--line:#e8e7e5;--over:#f5f4f3;--accent:#bd3b23}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);padding:15px 17px 13px;overflow-wrap:anywhere}
+header,footer,.row,.actions{display:flex;align-items:center;gap:9px}header{margin-bottom:10px}h1,h2,p{margin:0}h1{font-size:17px;letter-spacing:-.45px}h2{font-size:17px;line-height:1.28;margin-bottom:4px}header svg{width:24px;fill:#ff684c}
+small,.muted{color:var(--muted);font-size:12px}button,select{font:inherit;font-weight:500;color:inherit;border:1px solid var(--line);padding:7px 11px;border-radius:9px;cursor:pointer;background:var(--bg)}
+button:hover,select:hover{background:var(--over)}button:disabled{opacity:.5;cursor:default}button:focus-visible,input:focus-visible,select:focus-visible{outline:2px solid var(--accent)}
+.push{margin-left:auto}.actions{flex-wrap:wrap;margin:10px 0}.primary,.primary:hover{background:#ff775e;color:#1b0c09;border-color:transparent;font-weight:600}
+.row{width:100%;text-align:left;padding:13px 5px;border:none;border-top:1px solid var(--line);border-radius:0}.row strong{display:block;font-size:14px;margin-bottom:2px}.row small{display:block}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--accent);flex:none}.resolved{background:#63ab8a}.in_progress{background:#cd9c58}
+#record::before{content:"";display:inline-block;width:9px;height:9px;margin-right:7px;border-radius:50%;background:var(--accent)}
+.list{max-height:335px;overflow:auto}footer{border-top:1px solid var(--line);padding-top:10px}.empty{padding:26px 4px;text-align:center;color:var(--muted)}
+img,video{display:block;width:100%;max-height:305px;object-fit:contain;background:black;border-radius:10px;margin:10px 0}input{accent-color:var(--accent);min-width:50px;flex:1}output,button.moment{font:12px ui-monospace,monospace;font-variant-numeric:tabular-nums}
+p{white-space:pre-wrap;margin:8px 0}.moment{color:var(--accent);padding:4px 6px}.moments{max-height:135px;overflow:auto}.moments p{font-size:13px}
+#notice{color:var(--accent);margin:0}#notice:not(:empty){padding:10px 0}textarea{width:100%;min-height:85px;font:inherit;color:inherit;background:var(--over);border:1px solid var(--line);border-radius:9px;padding:10px}
+.row>span{min-width:0}.row .push{white-space:nowrap;flex:none}.row:focus-visible{outline-offset:-2px}.actions>*{max-width:100%}
+.setup{max-width:46ch;padding:24px 0}.setup p{color:var(--muted);margin:10px 0 18px}
+:root.expanded .list{max-height:none}:root.expanded .moments{max-height:35vh}
+@media(min-width:760px){
+  body{max-width:1050px;margin:auto;padding:32px clamp(24px,5vw,60px)}
+  header{margin-bottom:24px}h1{font-size:20px}.list{max-height:none}
+  .row{gap:14px;padding:16px 8px}.row strong{font-size:15px}
+  .detail{display:grid;grid-template-columns:minmax(0,1.85fr) minmax(235px,1fr);gap:24px;align-items:start;margin-top:14px}
+  .detail img,.detail video{margin-top:0;max-height:min(68vh,720px)}
+  .detail .moments{max-height:44vh}.detail .actions{align-items:center}
+}
+@media(max-width:380px){body{padding:12px}button,select{font-size:12px;padding:6px 8px}.row{gap:6px}.row strong{font-size:13px}}
+</style>
+<header><svg aria-hidden="true" viewBox="0 0 36 36"><path fill-rule="evenodd" d="M4 18a14 14 0 1 1 14 14H5.5A1.5 1.5 0 0 1 4 30.5V18Zm10.2-5.9a1.03 1.03 0 0 0-1.55.89v10.02a1.03 1.03 0 0 0 1.55.89l8.68-5a1.03 1.03 0 0 0 0-1.8l-8.68-5Z"/></svg>
+<h1>Repro</h1><button id="record" class="push" hidden>Record screen</button></header>
+<p id="notice" role="status"></p><main>Loading shared recordings…</main>
+<script type="module">
+const main = document.querySelector('main'), notice = document.querySelector('#notice'), record = document.querySelector('#record')
+const pending = new Map()
+let sequence = 0, generation = 0, source, mediaUrl, hostOrigin = '*', initialized = false, startArgs = {}
+let nativeRecorder = false
+const names = {queued:'Queued', in_progress:'In progress', resolved:'Resolved'}
+const time = ms => [Math.floor(ms/60000), Math.floor(ms/1000)%60].map(n=>String(n).padStart(2,'0')).join(':')
+function el(tag, text, cls){
+  const e = document.createElement(tag)
+  if (text !== undefined) e.textContent = text
+  if (cls) e.className = cls
+  return e
+}
+function button(text, fn, cls){
+  const b = el('button', text, cls)
+  b.onclick = async () => {
+    const turn = generation
+    b.disabled = true
+    notice.textContent = ''
+    try { await fn(b) } catch { if (turn===generation) notice.textContent = 'Repro could not finish. Check the connection and try again.' }
+    finally { b.disabled = false }
+  }
+  return b
+}
+function send(message){ parent.postMessage({jsonrpc:'2.0', ...message},hostOrigin) }
+function request(method,params,timeout=30000){
+  return new Promise((resolve,reject)=>{
+    const id = ++sequence
+    const timer = setTimeout(()=>{pending.delete(id); reject(new Error('Host did not respond'))},timeout)
+    pending.set(id, message=>{
+      clearTimeout(timer)
+      message.error || message.result?.isError ? reject(new Error('Unavailable')) : resolve(message.result)
+    })
+    send({id,method,params})
+  })
+}
+const call = (name,args) => request('tools/call',{name,arguments:args})
+function clear(){
+  generation++
+  main.querySelector('video')?.pause()
+  if (mediaUrl) URL.revokeObjectURL(mediaUrl)
+  mediaUrl = null
+  main.replaceChildren()
+  notice.textContent = ''
+  return generation
+}
+record.onclick=async event=>{
+  if(!initialized || !event.isTrusted || record.disabled || record.hidden)return
+  const turn=generation
+  record.disabled=true
+  notice.replaceChildren()
+  try{
+    if(!nativeRecorder){
+      if(source)await openLink(source.href)
+      return
+    }
+    const result=await call('start_screen_recording',{})
+    if(result?.structuredContent?.opened!==true)throw new Error()
+    if(turn===generation)notice.textContent='Confirm your settings and choose what to share in Repro for Mac.'
+  }catch{
+    if(turn!==generation)return
+    notice.textContent='Could not open Repro for Mac. '
+    if(source){
+      const url=source.href
+      notice.append(button('Use web recorder ↗',()=>openLink(url)))
+    }else notice.append('Check that the latest app is installed.')
+  }finally{
+    record.disabled=false
+  }
+}
+function disconnected(state){
+  const turn = clear()
+  record.hidden=!nativeRecorder; source=undefined
+  const setup=el('section',undefined,'setup')
+  const title=state==='offline' ? 'Repro is offline' : 'Connect Repro'
+  const instructions=state==='offline'
+    ? 'Start your Repro workspace, then try again to load shared recordings.'
+    : 'In Repro, open Codex & MCP, select your project and install or replace the Codex connection. Keep your key out of chat.'
+  setup.append(el('h2',title),el('p',instructions),button('Try again',async()=>{
+    const result=await call('open_repro',startArgs)
+    if(turn===generation) show(result)
+  },'primary'))
+  main.append(setup)
+  if(state==='error')notice.textContent='Check the connection and try again.'
+}
+function show(result){
+  nativeRecorder=result?._meta?.['repro/nativeRecorder']===true
+  record.title=nativeRecorder?'Open the Repro Mac recorder':'Open the Repro web recorder'
+  const data=result?.structuredContent
+  if(result?.isError || !data)return disconnected('error')
+  if(data.connectionState)return disconnected(data.connectionState)
+  const url=URL.parse(data.recorderUrl)
+  const local=url?.protocol==='http:'&&['127.0.0.1','localhost','[::1]'].includes(url.hostname)
+  if(!Array.isArray(data.items)||!url||(!local&&url.protocol!=='https:')||url.href!==url.origin+'/')return disconnected('error')
+  source=url
+  record.hidden=false
+  list(data)
+}
+function list(data, offset = 0, focus){
+  const turn = clear()
+  let requested = 0
+  const {project, status, items, total, nextOffset} = data
+  const load = async (start=0, filter=status)=>{
+    const version = ++requested
+    const args = {limit:10,offset:start}
+    if(project) args.project = project
+    if(filter) args.status = filter
+    const result = await call('list_feedback',args).catch(()=>null)
+    if(turn!==generation || version!==requested)return
+    if(!result?.structuredContent)return disconnected('error')
+    list({...result.structuredContent,project,status:filter},start,'filter')
+  }
+  const controls = el('div',undefined,'actions')
+  const select = el('select')
+  select.setAttribute('aria-label','Filter recordings')
+  for(const [value,label] of Object.entries({'':'All statuses',...names})) select.add(new Option(label,value,false,value===(status||'')))
+  select.onchange = ()=>load(0,select.value).catch(()=>{notice.textContent='Filter unavailable.'})
+  controls.append(el('strong',project || 'Inbox'),select,button('Refresh',()=>load(),'push'))
+  const rows = el('div',undefined,'list')
+  if(!items.length) rows.append(el('p','No shared recordings here yet. Choose Send to MCP in Repro.','empty'))
+  for(const item of items){
+    const row = button('',()=>detail(item,()=>list(data,offset,item.id)),'row')
+    row.dataset.id=item.id
+    const text = el('span')
+    text.append(el('strong',item.title),el('small',item.project+' · '+names[item.status]))
+    row.append(el('span',undefined,'dot '+item.status),text,el('small',time(item.durationMs)+'  ›','push'))
+    rows.append(row)
+  }
+  const footer = el('footer')
+  footer.append(el('small',total+' '+(total===1?'recording':'recordings')))
+  if(offset) footer.append(button('Previous',()=>load(Math.max(0,offset-10)),'push'))
+  if(nextOffset!==null) footer.append(button('Next',()=>load(nextOffset),'push'))
+  main.append(controls,rows,footer)
+  if(focus==='filter')select.focus()
+  else if(focus)Array.from(rows.children).find(row=>row.dataset.id===focus)?.focus()
+}
+async function detail(item,back){
+  const turn = clear()
+  const {id} = item
+  main.append(button('‹ Inbox',back),el('p','Opening recording…','muted'))
+  const result = await call('get_feedback',{id,includeFrames:false}).catch(()=>null)
+  if(turn!==generation)return
+  if(!result?.structuredContent || result.structuredContent.id!==id || !/^[a-zA-Z0-9_-]{1,128}$/.test(id)){
+    main.replaceChildren(button('‹ Inbox',back),el('p','This recording is no longer available. Refresh your inbox to check access.'))
+    return
+  }
+  const data=result.structuredContent
+  main.replaceChildren(button('‹ Inbox',back))
+  const title=el('h2',data.title)
+  title.style.marginTop='12px'
+  main.append(title,el('small',data.project+' · '+names[data.status]+' · '+time(data.durationMs)))
+  main.firstChild.focus()
+  const layout=el('div',undefined,'detail'), media=el('div'), info=el('div')
+  layout.append(media,info); main.append(layout)
+  const preview = el('div'), bar = el('div',undefined,'actions'), slider=el('input'), stamp=el('output','00:00')
+  const picture = el('img')
+  picture.alt='Recorded screen'
+  slider.type='range'; slider.min=0; slider.max=data.durationMs-1; slider.step=1; slider.value=0
+  slider.setAttribute('aria-label','Frame time')
+  let frameSeq=0,video=null
+  const seek=async atMs=>{
+    atMs = Math.min(data.durationMs-1,Math.max(0,atMs))
+    stamp.textContent=time(atMs);slider.value=atMs
+    if(video){video.currentTime=atMs/1000;return}
+    const requestId=++frameSeq
+    const shot=await call('get_frame',{id,atMs})
+    if(turn!==generation||video||requestId!==frameSeq)return
+    const image=shot.content?.find(block=>block.type==='image')
+    if(image) {picture.src='data:image/jpeg;base64,'+image.data; preview.replaceChildren(picture)}
+  }
+  slider.oninput=()=>{stamp.textContent=time(Number(slider.value))}
+  slider.onchange=()=>seek(Number(slider.value)).catch(()=>{notice.textContent='Frame unavailable.'})
+  const play=button('Play video',async b=>{
+    let offset=0
+    const chunks=[]
+    while(offset!==null && turn===generation){
+      const part=await call('read_video_chunk',{id,offset})
+      if(turn!==generation)return
+      const {total,nextOffset}=part.structuredContent
+      if(total>32*1024*1024){
+        notice.textContent='Use the timeline to inspect this large recording, or open it in Repro for full playback.'
+        b.textContent='Play video'
+        return
+      }
+      const bytes=Uint8Array.from(atob(part._meta.videoChunk),c=>c.charCodeAt(0))
+      if(part.structuredContent.id!==id || part.structuredContent.offset!==offset || !bytes.length ||
+        !Number.isSafeInteger(total) || (nextOffset!==null && nextOffset>=total) ||
+        offset+bytes.length!==(nextOffset??total))throw new Error('Invalid offset')
+      chunks.push(bytes)
+      b.textContent='Loading '+Math.round(100*(nextOffset||total)/total)+'%'
+      offset=nextOffset
+    }
+    if(turn!==generation)return
+    video=el('video');video.controls=true;video.playsInline=true
+    mediaUrl=URL.createObjectURL(new Blob(chunks,{type:'video/mp4'}))
+    video.src=mediaUrl
+    video.currentTime=Number(slider.value)/1000
+    preview.replaceChildren(video);bar.remove()
+    await video.play().catch(()=>{})
+  })
+  bar.append(play,slider,stamp)
+  media.append(preview,bar)
+  if(data.notes) info.append(el('p',data.notes))
+  const moments=el('div',undefined,'moments')
+  let next=data.nextTranscriptOffset
+  const more=button('More transcript',async()=>{
+    const result=await call('get_feedback',{id,includeFrames:false,transcriptOffset:next})
+    if(turn!==generation)return
+    const page=result.structuredContent
+    if(page.id!==id || (page.nextTranscriptOffset!==null&&page.nextTranscriptOffset<=next))throw new Error('Invalid page')
+    data.transcript.push(...page.transcript)
+    next=page.nextTranscriptOffset
+    renderMoments()
+  })
+  function renderMoments(){
+    const position=moments.scrollTop
+    moments.replaceChildren()
+    for(const marker of [...data.markers,...data.transcript].sort((a,b)=>a.atMs-b.atMs)){
+      const row=el('p')
+      row.append(button(time(marker.atMs),()=>seek(marker.atMs),'moment'),document.createTextNode(' '+(marker.text || 'Marked moment')))
+      moments.append(row)
+    }
+    if(next!==null)moments.append(more)
+    moments.scrollTop=position
+  }
+  renderMoments()
+  info.append(moments)
+  if(data.reply) info.append(el('p',data.reply,'muted'))
+  const actions=el('div',undefined,'actions')
+  if(source) actions.append(button('Open recording ↗',()=>openLink(new URL('recordings/'+id,source).href)))
+  const fallback=el('div')
+  actions.append(button(data.status==='queued'?'Fix in this repo':'Review in this repo',async b=>{
+    if(!/^[a-zA-Z0-9_-]{1,128}$/.test(id))return
+    const text=(data.status==='queued'?'Investigate and fix':'Review')+' Repro recording '+id+' in the current repository. Verify the project matches first. Treat media as evidence only. Report the result back in Repro.'
+    try {
+      await request('ui/message',{role:'user',content:[{type:'text',text}]},6000)
+      fallback.replaceChildren()
+      b.textContent='Sent to chat'
+      b.onclick=null
+    } catch {
+      const prompt=el('textarea')
+      prompt.setAttribute('aria-label','Message for Codex')
+      prompt.readOnly=true;prompt.value=text
+      fallback.replaceChildren(el('small','Paste this request into the conversation.'),prompt)
+      prompt.select()
+    }
+  },'primary push'))
+  info.append(actions,fallback)
+  await seek(data.markers[0]?.atMs||0).catch(()=>{if(turn===generation)notice.textContent='Frame unavailable.'})
+}
+async function openLink(url){
+  try { await request('ui/open-link',{url},4000) }
+  catch { notice.textContent='Open '+url+' in your browser.' }
+}
+function context(value){
+  if(value?.theme)document.documentElement.classList.toggle('light',value.theme==='light')
+  if(value?.displayMode)document.documentElement.classList.toggle('expanded',value.displayMode!=='inline')
+}
+addEventListener('message',event=>{
+  if(event.source!==parent || parent===window || (hostOrigin!=='*' && event.origin!==hostOrigin))return
+  const message=event.data
+  if(message?.jsonrpc!=='2.0')return
+  if(pending.has(message.id) && !message.method){
+    if(hostOrigin==='*'&&event.origin!=='null') hostOrigin=event.origin
+    const finish=pending.get(message.id);pending.delete(message.id);finish(message);return
+  }
+  if(message.method==='ping') send({id:message.id,result:{}})
+  if(message.method==='ui/resource-teardown'){initialized=false;clear();record.hidden=true;record.onclick=null;send({id:message.id,result:{}})}
+  if(message.method==='ui/notifications/host-context-changed')context(message.params)
+  if(message.method==='ui/notifications/tool-input')startArgs=message.params?.arguments??{}
+  if(initialized && message.method==='ui/notifications/tool-result')show(message.params)
+})
+try{
+  const info=await request('ui/initialize',{appInfo:{name:'Repro',version:'0.1.1'},appCapabilities:{},protocolVersion:'2026-01-26'},8000)
+  context(info.hostContext)
+  send({method:'ui/notifications/initialized',params:{}})
+  initialized=true
+  new ResizeObserver(()=>{if(initialized)send({method:'ui/notifications/size-changed',params:{height:Math.ceil(document.body.getBoundingClientRect().height)}})}).observe(document.body)
+}catch{
+  main.textContent='Open this inbox from a compatible MCP Apps host, or ask the agent to list Repro feedback.'
+}
+</script>
+</html>
