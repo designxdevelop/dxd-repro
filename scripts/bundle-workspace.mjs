@@ -10,11 +10,11 @@ async function notices(licenses, inputs, mac, nodeLicense) {
   const modules = new Set(['react', 'react-dom', 'scheduler', 'lucide-react', '@fontsource-variable/geist',
     '@fontsource-variable/geist-mono', 'qrcode.react', 'idb'])
   for (const filename of inputs) {
-    const path = filename.match(/^node_modules\/((?:.*\/node_modules\/)?(?:@[^/]+\/)?[^/]+)/)
+    const path = filename.replaceAll('\\', '/').match(/^node_modules\/((?:.*\/node_modules\/)?(?:@[^/]+\/)?[^/]+)/)
     if (path) modules.add(path[1])
   }
   await mkdir(licenses, { recursive: true })
-  const mit = await read('LICENSE')
+  const mit = (await read('LICENSE')).replaceAll('\r\n', '\n')
   await writeFile(join(licenses, 'Repro.txt'), mit)
   if (mac) await cp(resolve(dirname(process.execPath), '../LICENSE'), join(licenses, 'Node.txt'))
   else if (nodeLicense) await cp(nodeLicense, join(licenses, 'Node.txt'))
@@ -24,16 +24,16 @@ async function notices(licenses, inputs, mac, nodeLicense) {
     const manifest = JSON.parse(await read(join(dir, 'package.json')))
     credits.push(`${manifest.name} ${manifest.version} (${manifest.license})`)
     const files = (await readdir(source(dir))).filter(name => /^(license|licence|copyright|notice|copying)(\.|$)/i.test(name))
-    for (const file of files.sort()) credits.push(await read(join(dir, file)))
+    for (const file of files.sort()) credits.push((await read(join(dir, file))).replaceAll('\r\n', '\n'))
     if (!files.length) {
-      const readme = await read(join(dir, 'README.md')).catch(() => '')
+      const readme = (await read(join(dir, 'README.md')).catch(() => '')).replaceAll('\r\n', '\n')
       const license = readme.match(/^#+ (?:license|copyright)\s*\n[\s\S]+/im)
       if (license) credits.push(license[0])
       else throw new Error(`Missing packaged license for ${dependency}.`)
     }
   }
   // qrcode.react's ISC license refers to an embedded MIT generator whose license file is omitted from npm.
-  const qr = await read('node_modules/qrcode.react/lib/esm/index.js')
+  const qr = (await read('node_modules/qrcode.react/lib/esm/index.js')).replaceAll('\r\n', '\n')
   const notice = qr.match(/@license (QR Code generator library[^\n]+)\n\s*\* (Copyright \(c\) Project Nayuki\.)\n\s*\* SPDX-License-Identifier: MIT/)
   if (!notice || !mit.startsWith('MIT License\n') || !mit.includes('Permission is hereby granted')) {
     throw new Error('Check the embedded QR Code generator license before distributing.')
