@@ -307,7 +307,7 @@ addEventListener('message',event=>{
   if(initialized && message.method==='ui/notifications/tool-result')show(message.params)
 })
 try{
-  const info=await request('ui/initialize',{appInfo:{name:'Repro',version:'0.1.1'},appCapabilities:{},protocolVersion:'2026-01-26'},8000)
+  const info=await request('ui/initialize',{appInfo:{name:'Repro',version:'0.1.3'},appCapabilities:{},protocolVersion:'2026-01-26'},8000)
   context(info.hostContext)
   send({method:'ui/notifications/initialized',params:{}})
   initialized=true

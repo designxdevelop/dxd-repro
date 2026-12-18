@@ -287,11 +287,45 @@ struct RecorderTests {
         #expect(monitor.width == 2560 && monitor.height.isMultiple(of: 2))
     }
 
-    @Test func linksPreserveProjectNames() throws {
+    @Test func linksPreserveProjectNamesAndLibraryView() throws {
         let url = WorkspaceClient().browserURL("setup/devices", project: "Tablet & Phone / QA")
         #expect(url.host == "127.0.0.1" && url.port == 4319)
         #expect(url.path == "/setup/devices")
         #expect(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first?.value == "Tablet & Phone / QA")
+
+        let lib = WorkspaceClient().browserURL("", project: "Storefront", query: [URLQueryItem(name: "view", value: "library")])
+        let items = try #require(URLComponents(url: lib, resolvingAgainstBaseURL: false)?.queryItems)
+        #expect(items.contains(URLQueryItem(name: "project", value: "Storefront")))
+        #expect(items.contains(URLQueryItem(name: "view", value: "library")))
+    }
+
+    @Test func serverPreferencesSyncWithinMatchingWorkspaceOnly() throws {
+        let f = Scratch()
+        defer { f.remove() }
+        let model = f.recorder()
+        let ws = Workspace(
+            workspaceId: f.id, projects: ["General", "Storefront"], repositories: [],
+            media: true, transcription: false, astra: false, localAgent: "ready",
+            preferences: Workspace.Preferences(workspaceId: f.id, project: "Storefront", delivery: ["Storefront": "mcp"]),
+            recordings: [
+                Workspace.Existing(id: "1", title: "Demo", project: "Storefront", status: "processing", transcriptState: "pending", run: nil)
+            ]
+        )
+        model.update(ws)
+        #expect(model.project == "Storefront")
+        #expect(model.delivery == .mcp)
+        #expect(model.hasActiveBackgroundWork)
+
+        let foreign = Workspace(
+            workspaceId: UUID().uuidString, projects: ["General", "Storefront"], repositories: [],
+            media: true, transcription: true, astra: false, localAgent: "ready",
+            preferences: Workspace.Preferences(workspaceId: f.id, project: "Storefront", delivery: ["Storefront": "mcp"]),
+            recordings: []
+        )
+        model.update(foreign)
+        #expect(model.project == "General")
+        #expect(model.delivery == .draft)
+        #expect(!model.hasActiveBackgroundWork)
     }
 
     // Render the app's own offscreen view. No screen or microphone permission required.

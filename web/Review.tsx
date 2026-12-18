@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import {
-  ArrowDownToLine, ArrowLeft, Check, CheckCircle2, CircleAlert, CopyPlus, Flag, GitBranch, Lock,
+  ArrowDownToLine, ArrowLeft, Check, CheckCircle2, CircleAlert, ClipboardCopy, CopyPlus, Flag, GitBranch, Lock,
   MessageSquareText, Pencil, RotateCcw, Square, SquareTerminal, Trash2, X,
 } from 'lucide-react'
 import { agentActive, MAX_MARKERS, type Metadata, type Recording, type Workspace } from '../shared/types.ts'
@@ -14,6 +14,7 @@ interface ReviewProps {
   back: () => void
   connect: (project: string) => void
   connections: () => void
+  openSettings: () => void
   notify: (message: string) => void
   refresh: () => Promise<unknown>
   makeCopy: () => Promise<void>
@@ -24,15 +25,29 @@ function metadata({ title, notes, markers, project }: Recording): Metadata {
   return { title, notes, markers, project }
 }
 
-export function Review({ item, workspace, back, connect, connections, notify, refresh, makeCopy, editing }: ReviewProps) {
+function DiffView({ diff }: { diff: string }) {
+  return <pre className="diff-code">{diff.split('\n').map((line, index) => {
+    const cls = line.startsWith('+') && !line.startsWith('+++') ? 'diff-add'
+      : line.startsWith('-') && !line.startsWith('---') ? 'diff-del'
+      : line.startsWith('@@') ? 'diff-hunk'
+      : line.startsWith('diff ') || line.startsWith('---') || line.startsWith('+++') ? 'diff-meta' : ''
+    return <span key={index} className={cls}>{line + '\n'}</span>
+  })}</pre>
+}
+
+export function Review({ item, workspace, back, connect, connections, openSettings, notify, refresh, makeCopy, editing }: ReviewProps) {
   const video = useRef<HTMLVideoElement>(null)
   const titleInput = useRef<HTMLInputElement>(null)
   const markersArea = useRef<HTMLDivElement>(null)
+  const logRef = useRef<HTMLPreElement>(null)
   const [draft, setDraft] = useState<Metadata>()
   const [rename, setRename] = useState(false)
   const [transcript, setTranscript] = useState(false)
-  const [confirm, setConfirm] = useState<'delete' | 'cancel' | 'run' | 'withdraw' | 'share'>()
+  const [confirm, setConfirm] = useState<'delete' | 'cancel' | 'run' | 'share'>()
   const [busy, setBusy] = useState(false)
+  const [copyingPrompt, setCopyingPrompt] = useState(false)
+  const [copiedPrompt, setCopiedPrompt] = useState(false)
+  const [fallbackPrompt, setFallbackPrompt] = useState('')
   const [error, setError] = useState('')
   const [position, setPosition] = useState(0)
   const fields = draft ?? metadata(item)
@@ -65,6 +80,9 @@ export function Review({ item, workspace, back, connect, connections, notify, re
     document.title = item.title + ' · Repro'
     return () => { document.title = before }
   }, [item.title])
+  useEffect(() => {
+    if (logRef.current) logRef.current.scrollTop = logRef.current.scrollHeight
+  }, [item.run?.log])
 
   function change(changes: Partial<Metadata>) {
     setDraft({ ...fields, ...changes })
@@ -87,8 +105,50 @@ export function Review({ item, workspace, back, connect, connections, notify, re
       editing(false)
       if (task === 'save') notify('Changes saved')
       if (task === 'share') notify('Recording sent to the MCP queue')
+      if (task === 'withdraw') notify('Returned to drafts')
     } catch (error) { setError(message(error)) }
     finally { setBusy(false); setConfirm(undefined) }
+  }
+
+  const copyForAgent = async () => {
+    if (copyingPrompt) return
+    setCopyingPrompt(true)
+    setError('')
+    try {
+      let prompt: string
+      if (example) {
+        prompt = [
+          `# Bug report: ${item.title}`,
+          `- Project: ${item.project} · Duration: ${time(item.durationMs)}`,
+          '', '## Notes', item.notes,
+          '', '## Markers', ...item.markers.map(m => `- [${time(m.atMs)}] ${m.text}`),
+          '', '## Narration transcript', ...item.transcript.map(t => `- [${time(t.atMs)}] ${t.text}`),
+        ].join('\n')
+      } else {
+        if (dirty && !disabled && editable) {
+          await api(path, 'PATCH', { metadata: fields })
+          await refresh()
+          setDraft(undefined)
+          setRename(false)
+          editing(false)
+        }
+        const data = await api<{ prompt: string }>(path + '/handoff')
+        prompt = data.prompt
+      }
+      try {
+        await navigator.clipboard.writeText(prompt)
+        setFallbackPrompt('')
+        setCopiedPrompt(true)
+        notify('Copied bug report for agent')
+        setTimeout(() => setCopiedPrompt(false), 2000)
+      } catch {
+        setFallbackPrompt(prompt)
+      }
+    } catch (err) {
+      setError(message(err))
+    } finally {
+      setCopyingPrompt(false)
+    }
   }
 
   const addMarker = () => {
@@ -144,8 +204,13 @@ export function Review({ item, workspace, back, connect, connections, notify, re
         {example ? <div className="agent-box">
           <div className="agent-title"><CopyPlus size={17} /><h2>Try this workflow</h2></div>
           <p>Save a private copy in this project to edit the notes, run Codex or send it to your MCP inbox.</p>
-          <button type="button" disabled={busy} className="primary" onClick={() => void action('copy')}>
-            {busy ? <Spinner /> : <CopyPlus size={15} />}Save example as draft</button>
+          <div className="agent-buttons">
+            <button type="button" disabled={busy} className="primary" onClick={() => void action('copy')}>
+              {busy ? <Spinner /> : <CopyPlus size={15} />}Save example as draft</button>
+            <button type="button" disabled={copyingPrompt} className="secondary" onClick={() => void copyForAgent()}>
+              {copiedPrompt ? <Check size={15} /> : <ClipboardCopy size={15} />}{copiedPrompt ? 'Copied' : 'Copy for agent'}</button>
+          </div>
+          {fallbackPrompt && <textarea className="handoff-fallback" readOnly aria-label="Agent bug report" value={fallbackPrompt} onFocus={e => e.target.select()} />}
         </div> : <section className="agent-box" aria-label="Agent handoff">
           <div className="agent-title">
             {shared ? <McpIcon /> : item.run ? <SquareTerminal size={18} /> : <Lock size={16} />}
@@ -154,14 +219,24 @@ export function Review({ item, workspace, back, connect, connections, notify, re
           </div>
           {item.run?.message && <p className={item.run.state === 'failed' ? 'error-text' : ''}>{item.run.message}</p>}
           {item.run && !item.run.analysis && item.hasAudio && (state === 'failed' || state === 'unavailable') &&
-            <p>No transcript is available. Codex may miss spoken feedback if it can’t read the audio directly.</p>}
+            <p>No transcript is available. Codex may miss spoken feedback if it can’t read the audio directly. {!workspace.transcription &&
+              <button type="button" className="text-button" onClick={openSettings}>Configure transcription in Settings</button>}</p>}
           {live && <p role="status">{item.run?.analysis?.state === 'running' ? 'Astra is reviewing the recording before Codex starts. You can leave this page.'
             : item.run?.state === 'waiting' && state === 'pending' ? 'Transcribing your feedback locally. Codex will start automatically.'
             : item.run?.state === 'running' ? 'Codex is working in ' + item.project + '. You can leave this page.' : 'Codex will start when the video and worker are ready.'}</p>}
+          {live && item.run?.log && <pre ref={logRef} className="agent-log">{item.run.log}</pre>}
           {item.run?.analysis?.state === 'ready' && <details className="agent-reply"><summary>Astra video review</summary><p>{item.run.analysis.text}</p></details>}
           {item.reply && <div className="agent-reply"><div><MessageSquareText size={15} />Agent reply</div><p>{item.reply}</p></div>}
+          {!live && item.run?.diff && <details open={item.run.state === 'review'} className="agent-diff">
+            <summary>Local changes ({item.run.changedFiles?.length ?? 1} {(item.run.changedFiles?.length ?? 1) === 1 ? 'file' : 'files'})</summary>
+            <DiffView diff={item.run.diff} />
+          </details>}
+          {!live && item.run?.log && <details className="agent-log-details">
+            <summary>Run output</summary>
+            <pre className="agent-log">{item.run.log}</pre>
+          </details>}
           {item.run?.state === 'review' && !resolved && <p>{item.run.apply ? 'Review any local changes in Git, then verify the result.' : 'Review the findings before resolving this recording.'}</p>}
-          {!live && ready && !shared && !item.run && <p>Start Codex in a connected repository or share the recording with your MCP clients.</p>}
+          {!live && ready && !shared && !item.run && <p>Start Codex in a connected repository, copy the report for Claude Code / Cursor, or share it via MCP.</p>}
           {shared && item.status === 'queued' && <p>Waiting for an agent. Ask your connected agent to open the Repro inbox.</p>}
           {item.sendWhenReady && <p>The recording will enter the queue when processing finishes.</p>}
           {shared && !linked && <p>No connection has access to this project yet. <button type="button" className="text-button" onClick={connections}>Connect an agent</button></p>}
@@ -172,18 +247,24 @@ export function Review({ item, workspace, back, connect, connections, notify, re
                 onClick={() => void action('resolve')}><CheckCircle2 size={15} />Mark resolved</button>}
               {!shared && <>
                 {workspace.localAgent !== 'remote' && <button type="button" className={item.run?.state === 'review' && !resolved ? 'secondary' : 'primary'}
-                  disabled={busy || disabled} onClick={() => repository && workspace.localAgent === 'ready' &&
-                    (!repository.astra || workspace.astra) ? setConfirm('run') : connect(fields.project)}>
+                  disabled={busy || disabled} onClick={() => {
+                    if (!(repository && workspace.localAgent === 'ready' && (!repository.astra || workspace.astra))) return connect(fields.project)
+                    if (repository.apply || repository.astra) setConfirm('run')
+                    else void action('agent')
+                  }}>
                   <GitBranch size={15} />{!repository ? 'Connect repository' : item.run ? 'Run again' : 'Run Codex'}</button>}
                 <button type="button" className="secondary" disabled={busy || disabled}
                   onClick={() => item.run?.state === 'review' || item.run?.analysis ? setConfirm('share') : void action('share')}><McpIcon size={16} />Send to MCP</button>
               </>}
+              <button type="button" className="secondary" disabled={copyingPrompt} onClick={() => void copyForAgent()}>
+                {copiedPrompt ? <Check size={15} /> : <ClipboardCopy size={15} />}{copiedPrompt ? 'Copied' : 'Copy for agent'}</button>
               {item.sharedAt && item.status !== 'queued' && <button type="button" className="secondary"
                 disabled={busy || disabled} onClick={() => void action('reopen')}><RotateCcw size={15} />Requeue</button>}
               {shared && <button type="button" className="secondary" disabled={busy || disabled}
-                onClick={() => setConfirm('withdraw')}>Return to drafts</button>}
+                onClick={() => void action('withdraw')}>Return to drafts</button>}
             </>}
           </div>
+          {fallbackPrompt && <textarea className="handoff-fallback" readOnly aria-label="Agent bug report" value={fallbackPrompt} onFocus={e => e.target.select()} />}
         </section>}
       </div>
       <aside className="annotations" aria-label="Recording details">
@@ -203,9 +284,9 @@ export function Review({ item, workspace, back, connect, connections, notify, re
             key={index} onClick={() => seek(line.atMs)}>
             <time>{time(line.atMs)}</time>{line.text}</button>)}
           {!item.transcript.length && <p className="subtle">{state === 'pending' || !ready ? 'Preparing transcript…' :
-            state === 'failed' ? 'Local transcription failed.' :
+            state === 'failed' ? 'Transcription failed.' :
             state === 'silent' ? 'No speech detected.' :
-            'Local transcription is off. See Help to enable Whisper.'}</p>}
+            <>Speech transcription is off. <button type="button" className="text-button" onClick={openSettings}>Configure in Settings</button></>}</p>}
           {['failed', 'unavailable'].includes(state) && item.hasAudio && workspace.transcription && !example && ready &&
             <button type="button" className="secondary" disabled={busy} onClick={() => void action('retry')}>Transcribe recording</button>}
         </div> : <>
@@ -243,9 +324,6 @@ export function Review({ item, workspace, back, connect, connections, notify, re
     {confirm === 'share' && <Confirmation title="Send recording to MCP?" action="Send to MCP" danger={false} icon={<McpIcon />}
       close={() => setConfirm(undefined)} confirm={() => action('share')}>
       Share the recording, transcript, notes and markers with MCP clients for {fields.project}. This removes the private Codex result from Repro. Local edits will stay in Git.
-    </Confirmation>}
-    {confirm === 'withdraw' && <Confirmation title="Return to drafts?" action="Make private" close={() => setConfirm(undefined)} confirm={() => action('withdraw')}>
-      MCP clients will lose access to this recording. An agent that already downloaded a copy may still be working on it.
     </Confirmation>}
   </main>
 }

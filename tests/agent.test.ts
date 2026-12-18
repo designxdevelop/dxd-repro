@@ -8,7 +8,7 @@ import { dirname, join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
-import { endpoint, options, processNext, runLocalAgent, validateRepo } from '../scripts/agent.ts'
+import { captureLocalDiff, endpoint, options, processNext, runLocalAgent, validateRepo } from '../scripts/agent.ts'
 import { createMcpServer, type McpBackend } from '../server/mcp.ts'
 import { Agents } from '../server/agents.ts'
 import { Recordings } from '../server/recordings.ts'
@@ -412,3 +412,43 @@ for (const success of [true, false]) {
     assert.ok(f.read().prompt.includes(success ? 'Cart total is wrong' : '"transcriptState":"failed"'))
   })
 }
+
+test('allowDirty permits edits on dirty repos, agents.update edits in place, and local runs capture live logs and diffs', async t => {
+  const f = await fixture(t, [
+    "console.error('progress step rp_' + 'Z'.repeat(43))",
+    "fs.writeFileSync('fix.txt', 'patched\\n')",
+    "console.log('Fixed bug.')",
+  ].join('\n'))
+  const video = videoFixture(f.root)
+  writeFileSync(join(f.repo, 'dirty.txt'), 'uncommitted work')
+  assert.equal(await validateRepo(f.repo, true, true), f.repo)
+  await assert.rejects(validateRepo(f.repo, true, false), /clean checkout/)
+
+  const store = new Store(join(f.root, 'workspace'))
+  const id = randomUUID()
+  store.create({ ...f.item, id, status: 'draft', sharedAt: null, durationMs: 3000, markers: [], transcript: [], transcriptState: 'silent' })
+  mkdirSync(store.directory(id))
+  copyFileSync(video, store.video(id))
+
+  const agents = new Agents(store, false, f.standIn, '')
+  t.after(() => { agents.close(); store.close() })
+
+  const binding = await agents.bind({ project: f.item.project, repo: f.repo, apply: false })
+  const updated = await agents.update(binding.id, { apply: true, allowDirty: true, model: 'custom-model' })
+  assert.equal(updated.apply, true)
+  assert.equal(updated.allowDirty, true)
+  assert.equal(updated.model, 'custom-model')
+
+  agents.start(id, binding.id)
+  await t.waitFor(() => assert.equal(store.require(id).run?.state, 'review'))
+  const done = store.require(id)
+  assert.equal(done.reply, 'Fixed bug.')
+  assert.match(done.run?.log ?? '', /progress step \[redacted\]/)
+  assert.doesNotMatch(done.run?.log ?? '', /rp_Z/)
+  assert.ok(done.run?.changedFiles?.includes('fix.txt'))
+  assert.match(done.run?.diff ?? '', /\+patched/)
+
+  const diffCheck = await captureLocalDiff(f.repo)
+  assert.ok(diffCheck.changedFiles.includes('fix.txt'))
+  assert.match(diffCheck.diff ?? '', /\+patched/)
+})

@@ -8,7 +8,7 @@ import { test, type TestContext } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import { getAudio, getFrame, mediaAvailable, prepareVideo, readSoundtrack, writeNarration } from '../server/media.ts'
-import { defaultModelPath, transcribe, transcriptionAvailable } from '../server/transcription.ts'
+import { defaultModelPath, transcribe, transcriptionAvailable, transcriptionStatus } from '../server/transcription.ts'
 
 const run = promisify(execFile)
 const ffmpeg = (...args: string[]) => run('ffmpeg', ['-nostdin', '-v', 'error', '-threads', '1', ...args], { timeout: 15_000 })
@@ -276,4 +276,48 @@ test('local Whisper receives only a WAV and explicit model, returns timed speech
     assert.equal((await stopped).name, 'AbortError')
   }
   assert.equal(existsSync(await readFile(marker, 'utf8')), false)
+})
+
+test('OpenAI cloud transcription fallback sends bounded audio, redacts key, skips silence and respects off', async t => {
+  const dir = await scratch(t)
+  const video = await source(dir)
+  const silent = join(dir, 'silent.mp4')
+  await ffmpeg('-f', 'lavfi', '-i', 'anullsrc=channel_layout=mono:sample_rate=48000:d=1', '-c:a', 'aac', silent)
+  setEnv(t, 'REPRO_WHISPER_BIN', join(dir, 'missing-whisper'))
+  setEnv(t, 'REPRO_WHISPER_MODEL', join(dir, 'missing.pt'))
+
+  const secret = 'sk-test-secret-value'
+  const status = transcriptionStatus({ openAiKey: secret, openAiTranscription: true })
+  assert.deepEqual(status, {
+    available: true,
+    engine: 'openai',
+    whisperCli: false,
+    whisperModel: false,
+    downloadingModel: false,
+    openAiTranscription: true,
+  })
+
+  let calls = 0
+  const mockFetch = (async (input: URL | RequestInfo, init?: RequestInit) => {
+    calls++
+    assert.equal(String(input), 'https://api.openai.com/v1/audio/transcriptions')
+    assert.equal(new Headers(init?.headers).get('authorization'), 'Bearer ' + secret)
+    assert.equal(init?.redirect, 'error')
+    assert.ok(init?.body instanceof FormData)
+    assert.equal(init.body.get('model'), 'whisper-1')
+    return Response.json({
+      segments: [{ start: 0.42, text: ` Cart stays at $32 ${secret} ` }],
+    })
+  }) as typeof fetch
+
+  assert.deepEqual(await transcribe(silent, undefined, { openAiKey: secret, openAiTranscription: true, request: mockFetch }), [])
+  assert.equal(calls, 0)
+
+  const lines = await transcribe(video, undefined, { openAiKey: secret, openAiTranscription: true, request: mockFetch })
+  assert.equal(calls, 1)
+  assert.deepEqual(lines, [{ atMs: 420, text: 'Cart stays at $32 [redacted]' }])
+
+  setEnv(t, 'REPRO_WHISPER_MODEL', 'off')
+  assert.equal(transcriptionStatus({ openAiKey: secret, openAiTranscription: true }).available, false)
+  await assert.rejects(transcribe(video, undefined, { openAiKey: secret, openAiTranscription: true, request: mockFetch }), /local model/)
 })

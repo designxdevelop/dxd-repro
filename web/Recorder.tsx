@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import {
-  AppWindow, AudioLines, CircleAlert, CircleStop, FileVideo, Flag, GitBranch, Laptop,
+  AppWindow, AudioLines, ChevronUp, CircleAlert, CircleStop, FileVideo, Flag, GitBranch, Laptop,
   Mic, MicOff, Monitor, PanelTop, Pause, PictureInPicture2, Play, Square, Trash2, Upload, Volume2,
 } from 'lucide-react'
 import type { Repository } from '../shared/types.ts'
@@ -19,6 +19,7 @@ interface RecorderProps {
   filePicker: () => void
   notify: (message: string) => void
   onActive: (active: boolean) => void
+  onHide?: () => void
   media: boolean
 }
 
@@ -132,7 +133,7 @@ function LiveControls({ session, floating = false }: { session: Capture; floatin
   </div>
 }
 
-export function Recorder({ delivery, repository, setDelivery, createUpload, filePicker, notify, onActive, media }: RecorderProps) {
+export function Recorder({ delivery, repository, setDelivery, createUpload, filePicker, notify, onActive, onHide, media }: RecorderProps) {
   const [prefs, setPrefs] = useState<CapturePreferences>(() => ({ ...defaultPreferences, ...readSetting('capture', {}) }))
   const current = useRef<Capture | null>(null)
   const [session, setSession] = useState<Capture>()
@@ -241,9 +242,12 @@ export function Recorder({ delivery, repository, setDelivery, createUpload, file
             {pip && <button type="button" className="secondary pop-out" onClick={() => void popOut()}><PictureInPicture2 size={16} />{floating ? 'Dock controls' : 'Float controls'}</button>}
             <IconButton label="Discard recording" onClick={() => setDiscard(true)}><Trash2 size={17} /></IconButton>
           </div>
-        : <button type="button" className="secondary upload-button" onClick={filePicker} disabled={waiting || !media}>
-            <Upload size={15} /><span>Upload video</span>
-          </button>}
+        : <div className="inline">
+            {onHide && !waiting && <IconButton label="Hide browser recorder" onClick={onHide}><ChevronUp size={16} /></IconButton>}
+            <button type="button" className="secondary upload-button" onClick={filePicker} disabled={waiting || !media}>
+              <Upload size={15} /><span>Upload video</span>
+            </button>
+          </div>}
     </div>
     <div className={'studio' + (session ? ' recording' : '')}>
       <div className="stage">

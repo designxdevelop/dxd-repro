@@ -44,19 +44,22 @@ function installerEnv(key: string, origin: string) {
 }
 
 export class PluginInstaller {
-  constructor(private store: Store, private hosted: boolean, private canRunCodex: boolean) {}
+  constructor(private store: Store, private hosted: boolean, private canRunCodex: boolean | (() => boolean)) {}
 
   get state() {
-    return pluginSetup(this.hosted, this.canRunCodex)
+    const ready = typeof this.canRunCodex === 'function' ? this.canRunCodex() : this.canRunCodex
+    return pluginSetup(this.hosted, ready)
   }
 
-  async install(project: string, origin: string, confirmReplace = false): Promise<Connection> {
+  async install(project: string | null, origin: string, confirmReplace = false): Promise<Connection> {
     const url = URL.parse(origin)
     if (this.hosted || !url || url.origin !== origin || !isLoopback(url.hostname)
       || !['http:', 'https:'].includes(url.protocol)) {
       throw new RequestError(403, 'Install the plugin from a local Repro workspace.')
     }
-    if (!project || !this.store.projects().includes(project)) throw new RequestError(400, 'Choose an existing project.')
+    if (project !== null && (!project || !this.store.projects().includes(project))) {
+      throw new RequestError(400, 'Choose an existing project.')
+    }
     if (installing) throw new RequestError(409, 'A Codex plugin installation is already running.')
     const state = this.state
     if (state === 'manual') throw new RequestError(503, 'Check your Codex CLI installation. ' + fallback)

@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { existsSync } from 'node:fs'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
 import { get } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -276,4 +276,52 @@ test('a bad clip fails privately and does not stop the next background submissio
   assert.equal((await ready(bad)).status, 'failed')
   await write('recordings/' + bad, undefined, 204, 'DELETE')
   assert.deepEqual((await read()).recordings.map(item => item.id), [good])
+})
+
+test('settings, preferences, and recording handoff persist privately without leaking secrets', async t => {
+  const { dataDir, read, request, upload, write, ready } = await workspace(t)
+  const apiKey = 'sk-workspace-private-secret'
+  const settingsRes = await (await write('settings', {
+    openaiApiKey: apiKey,
+    openAiTranscription: true,
+    codexBin: '',
+  }, 200, 'PATCH')).json()
+  assert.equal(settingsRes.astra, true)
+  assert.equal(settingsRes.settings.openaiKeySource, 'settings')
+  assert.equal(settingsRes.settings.openAiTranscription, true)
+  assert.ok(!JSON.stringify(settingsRes).includes(apiKey))
+
+  const settingsFile = join(dataDir, 'settings.json')
+  assert.equal((await stat(settingsFile)).mode & 0o777, 0o600)
+  assert.match(await readFile(settingsFile, 'utf8'), new RegExp(apiKey))
+
+  const ws = await read()
+  assert.equal(ws.astra, true)
+  assert.equal(ws.settings.openaiKeySource, 'settings')
+  assert.ok(!JSON.stringify(ws).includes(apiKey))
+
+  await write('projects', { name: 'Storefront' })
+  const prefs = await (await write('preferences', {
+    project: 'Storefront',
+    delivery: { Storefront: 'mcp' },
+  }, 200, 'PATCH')).json()
+  assert.equal(prefs.workspaceId, ws.workspaceId)
+  assert.equal(prefs.project, 'Storefront')
+  assert.deepEqual(prefs.delivery, { Storefront: 'mcp' })
+  await write('preferences', { project: 'Missing' }, 400, 'PATCH')
+
+  const id = randomUUID()
+  const bytes = await syntheticScreen()
+  await upload(id, 0, bytes)
+  await write('uploads/' + id + '/complete', { ...metadata, project: 'Storefront', source: 'screen', share: false, bytes: bytes.length }, 202)
+  await ready(id)
+
+  const handoff = await (await request('/api/recordings/' + id + '/handoff')).json() as {
+    prompt: string; videoPath: string; framePaths: string[]
+  }
+  assert.match(handoff.prompt, /# Bug report: Stale cart count/)
+  assert.match(handoff.prompt, /Remove the last item/)
+  assert.ok(handoff.videoPath.endsWith('video.mp4'))
+  assert.ok(handoff.framePaths.length > 0 && handoff.framePaths.every(p => existsSync(p)))
+  assert.ok(!handoff.prompt.includes(apiKey))
 })

@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url'
 
 if (process.platform !== 'darwin') throw new Error('Build the iOS Simulator app on macOS with Xcode installed.')
 process.chdir(fileURLToPath(new URL('../', import.meta.url)))
-const version = process.env.REPRO_VERSION ?? '0.1.2'
+const version = process.env.REPRO_VERSION ?? '0.1.3'
 if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error('REPRO_VERSION must be a three-part numeric version.')
 const archive = `Repro-${version}-iOS-Simulator.zip`
 const checks = resolve('artifacts/.checks')

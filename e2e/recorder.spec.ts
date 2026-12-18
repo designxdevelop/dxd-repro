@@ -76,7 +76,7 @@ test('native stop-sharing saves a draft, and discard leaves no agent run or reco
   expect(item.run).toBeUndefined()
 })
 
-test('upload requires explicit handoff and edits stop at the clean repo boundary', async ({ page, setup }) => {
+test('upload requires explicit handoff, shows inline diff on dirty repo, and supports editing clean-tree protection in place', async ({ page, setup }) => {
   await page.goto(setup.origin)
   await repository(page, setup.repo, true)
   await page.locator('input[type=file]').setInputFiles(resolve('public/example.mp4'))
@@ -86,9 +86,19 @@ test('upload requires explicit handoff and edits stop at the clean repo boundary
   await button(page, 'Upload & run Codex').click()
   await expect(page.getByText('Ready for review')).toBeVisible({ timeout: 12000 })
   expect(await readFile(join(setup.repo, 'test-result.txt'), 'utf8')).toBe('review me')
+  await expect(page.getByText('Local changes (1 file)')).toBeVisible()
+  await expect(page.getByText('+review me')).toBeVisible()
+
+  await page.getByRole('button', { name: /Manage repository/ }).click()
+  const repoDialog = page.getByRole('dialog', { name: 'Repository settings' })
+  await expect(repoDialog).toBeVisible()
+  await repoDialog.getByRole('switch', { name: 'Allow uncommitted changes' }).click()
+  await repoDialog.getByRole('button', { name: 'Save settings' }).click()
+  await expect(repoDialog).not.toBeVisible()
+
   await button(page, 'Run again').click()
   await page.getByRole('dialog').getByRole('button', { name: 'Run Codex' }).click()
-  await expect(page.getByText(/Codex could not finish/)).toBeVisible()
+  await expect(page.getByText(/Repository has uncommitted changes/)).toBeVisible()
   const calls = (await readFile(join(setup.root, 'calls.jsonl'), 'utf8')).trim().split('\n')
   expect(calls).toHaveLength(1)
   expect(JSON.parse(calls[0]).sandbox).toBe('workspace-write')

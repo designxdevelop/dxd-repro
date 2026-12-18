@@ -113,7 +113,7 @@ async function save(connection, previous) {
 }
 
 async function verify({ url, token }) {
-  const client = new Client({ name: 'repro-installer', version: '0.1.2' })
+  const client = new Client({ name: 'repro-installer', version: '0.1.3' })
   const signal = AbortSignal.timeout(10_000)
   const transport = new StreamableHTTPClientTransport(new URL(url), {
     requestInit: { headers: { Authorization: `Bearer ${token}` } },

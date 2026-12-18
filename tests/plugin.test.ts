@@ -46,7 +46,7 @@ async function plugin(t: TestContext, home: string, env: Record<string, string> 
   await cp(root, cache, { recursive: true })
   const manifest = JSON.parse(await readFile(join(cache, 'plugin.json'), 'utf8'))
   assert.equal(manifest.name, 'repro')
-  assert.equal(manifest.version, '0.1.2')
+  assert.equal(manifest.version, '0.1.3')
   await stat(join(cache, manifest.extensions['com.openai'].onboardingSkill))
   await stat(join(cache, manifest.extensions['com.openai'].interface.composerIcon))
   await stat(join(cache, 'skills/review-feedback/SKILL.md'))

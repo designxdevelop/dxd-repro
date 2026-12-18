@@ -116,6 +116,21 @@ export class Store {
     return repo
   }
 
+  updateRepo(id: string, changes: Partial<Omit<Repository, 'id' | 'project'>>): Repository {
+    const row = this.db.prepare('SELECT data FROM repositories WHERE id=?').get(id)
+    if (!row) throw new RequestError(404, 'Repository connection not found.')
+    const current = JSON.parse(String(row.data)) as Repository
+    const next: Repository = {
+      ...current,
+      ...changes,
+      id: current.id,
+      project: current.project,
+    }
+    if (!next.model) delete next.model
+    this.db.prepare('UPDATE repositories SET data=? WHERE id=?').run(JSON.stringify(next), id)
+    return next
+  }
+
   unlinkRepo(id: string) {
     this.db.prepare('DELETE FROM repositories WHERE id=?').run(id)
   }

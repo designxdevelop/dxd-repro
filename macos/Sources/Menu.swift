@@ -35,6 +35,7 @@ struct RecorderMenu: View {
     @Bindable var model: Recorder
     @State private var selectedFolder: URL?
     @State private var apply = false
+    @State private var allowDirty = true
     @State private var astra = false
     @State private var repoName = ""
     @State private var password = ""
@@ -98,16 +99,17 @@ struct RecorderMenu: View {
             }
             Spacer(minLength: 5)
             if !model.working {
-                Button { model.open("setup/devices") } label: {
-                    Image(systemName: "iphone").frame(width: 22, height: 24)
+                Button { model.open("setup/settings") } label: {
+                    Image(systemName: "gearshape").frame(width: 22, height: 24)
                 }
-                .help("Pair iPhone or Android").accessibilityLabel("Pair phone").disabled(model.workspace == nil)
+                .help("Settings & transcription").accessibilityLabel("Settings").disabled(model.workspace == nil)
                 Menu {
-                    Button("Open library") { model.open() }.disabled(model.workspace == nil)
+                    Button("Open library") { model.openLibrary() }.disabled(model.workspace == nil)
                     Button("Connect repository…", action: pickFolder)
                     Button("Manage repositories…") { model.open("setup/repository") }.disabled(model.workspace == nil)
                     Button("Codex & MCP…") { model.open("setup/codex") }.disabled(model.workspace == nil)
-                    Button("Pair phone…") { model.open("setup/devices") }.disabled(model.workspace == nil)
+                    Button("Settings…") { model.open("setup/settings") }.disabled(model.workspace == nil)
+                    Button("Pair phone (beta)…") { model.open("setup/devices") }.disabled(model.workspace == nil)
                     Divider()
                     Button("Show local recordings") { model.reveal() }
                     Button("Refresh workspace") { Task { await model.refresh() } }
@@ -200,8 +202,11 @@ struct RecorderMenu: View {
             Text(model.destinationNotice).font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         } else if let repo = model.binding, model.delivery == .codex {
-            Label(repo.apply ? "Codex can edit local files" : "Codex will review without editing", systemImage: "folder")
-                .font(.caption).foregroundStyle(.secondary).help(repo.repo)
+            Button { model.open("setup/repository") } label: {
+                Label(repo.apply ? "Codex can edit local files" : "Codex will review without editing", systemImage: "folder")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            .help(repo.repo + " · Edit repository settings")
         } else if model.delivery == .mcp {
             Text("Agents connected to \(model.project) can read this clip.")
                 .font(.caption).foregroundStyle(.secondary)
@@ -250,6 +255,12 @@ struct RecorderMenu: View {
                 .font(.caption).foregroundStyle(.secondary)
         }
         if let notice = model.notice { Text(notice).font(.caption).foregroundStyle(.secondary) }
+        if model.workspace?.transcription == false && model.microphone {
+            Button { model.open("setup/settings") } label: {
+                Label("Speech transcription is off · Set up in Settings", systemImage: "waveform")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+        }
         if !model.pending.isEmpty {
             Divider()
             HStack {
@@ -340,7 +351,7 @@ struct RecorderMenu: View {
                 Spacer()
                 Button { showNotes.toggle() } label: { Image(systemName: "square.and.pencil") }
                     .accessibilityLabel("Add feedback notes").help("Add feedback notes")
-                Button { model.open() } label: { Label("Library", systemImage: "rectangle.stack") }
+                Button { model.openLibrary() } label: { Label("Library", systemImage: "rectangle.stack") }
                     .disabled(model.workspace == nil).padding(.leading, 9)
             }.font(.system(size: 12, weight: .medium)).foregroundStyle(.white.opacity(0.78))
         }.padding(.vertical, 14).padding(.horizontal, 16)
@@ -383,6 +394,7 @@ struct RecorderMenu: View {
             selectedFolder = url
             repoName = url.lastPathComponent
             apply = false
+            allowDirty = true
             astra = false
             model.error = nil
         }
@@ -395,14 +407,27 @@ struct RecorderMenu: View {
             Text(url.path).lineLimit(3).truncationMode(.middle).font(.caption).foregroundStyle(.secondary)
             TextField("Project name", text: $repoName).textFieldStyle(.roundedBorder)
             Toggle("Allow local edits", isOn: $apply).toggleStyle(.switch)
-            Text(apply ? "Use a clean working tree. Review the changes in Git before committing." :
+            Text(apply ? "Codex can modify files in this checkout. Review changes in Git before committing." :
                          "Codex will investigate and reply without editing files.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            if apply {
+                Toggle("Allow uncommitted changes", isOn: $allowDirty).toggleStyle(.switch)
+                Text(allowDirty ? "Run edits even when you have local work in progress." :
+                                  "Require a clean Git working tree before editing.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             if model.workspace?.astra == true {
                 Toggle("Astra video review", isOn: $astra).toggleStyle(.switch)
                 if astra {
                     Text("Send requested frames and audio to OpenAI using separately billed API access.")
                         .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+            } else {
+                Button {
+                    selectedFolder = nil
+                    model.open("setup/settings")
+                } label: {
+                    Text("Configure OpenAI API key in Settings for Astra").font(.caption).foregroundStyle(Color.coral)
                 }
             }
             Text("On Stop, Repro starts Codex in this folder. Recording content and code may go to your model provider.")
@@ -410,7 +435,7 @@ struct RecorderMenu: View {
             if let error = model.error { Text(error).font(.caption).foregroundStyle(Color.coral) }
             Button(apply ? "Connect & allow edits" : "Connect for review") {
                 Task {
-                    await model.link(url, project: repoName, apply: apply, astra: astra)
+                    await model.link(url, project: repoName, apply: apply, allowDirty: apply ? allowDirty : false, astra: astra)
                     if model.error == nil { selectedFolder = nil }
                 }
             }

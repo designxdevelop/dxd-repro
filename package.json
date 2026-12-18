@@ -1,6 +1,6 @@
 {
   "name": "repro-feedback",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Narrated screen recordings for coding agents over MCP",
   "private": true,
   "license": "MIT",

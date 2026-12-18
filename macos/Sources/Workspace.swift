@@ -17,10 +17,25 @@ struct Repository: Codable, Identifiable, Equatable {
     let project: String
     let repo: String
     let apply: Bool
+    let allowDirty: Bool?
     let astra: Bool?
+
+    init(id: String, project: String, repo: String, apply: Bool, allowDirty: Bool? = nil, astra: Bool? = nil) {
+        self.id = id
+        self.project = project
+        self.repo = repo
+        self.apply = apply
+        self.allowDirty = allowDirty
+        self.astra = astra
+    }
 }
 
 struct Workspace: Decodable {
+    struct Preferences: Decodable, Equatable {
+        let workspaceId: String
+        let project: String?
+        let delivery: [String: String]?
+    }
     struct Existing: Decodable {
         struct Run: Decodable { let state: String }
         let id: String
@@ -30,6 +45,7 @@ struct Workspace: Decodable {
         let transcriptState: String?
         let run: Run?
         var running: Bool { ["waiting", "running"].contains(run?.state ?? "") }
+        var activeWork: Bool { running || status == "processing" || transcriptState == "pending" }
 
         var summary: String {
             if status == "failed" { return "Processing failed · Check recording" }
@@ -54,9 +70,25 @@ struct Workspace: Decodable {
     let projects: [String]
     let repositories: [Repository]
     let media: Bool
+    let transcription: Bool?
     let astra: Bool
     let localAgent: String
+    let preferences: Preferences?
     let recordings: [Existing]
+
+    init(workspaceId: String, projects: [String], repositories: [Repository], media: Bool,
+         transcription: Bool? = nil, astra: Bool, localAgent: String,
+         preferences: Preferences? = nil, recordings: [Existing]) {
+        self.workspaceId = workspaceId
+        self.projects = projects
+        self.repositories = repositories
+        self.media = media
+        self.transcription = transcription
+        self.astra = astra
+        self.localAgent = localAgent
+        self.preferences = preferences
+        self.recordings = recordings
+    }
 
     func validated() throws -> Self {
         guard UUID(uuidString: workspaceId) != nil, !projects.isEmpty,
@@ -181,10 +213,12 @@ actor WorkspaceClient {
         session = URLSession(configuration: config, delegate: NoRedirects(), delegateQueue: nil)
     }
 
-    nonisolated func browserURL(_ path: String, project: String? = nil) -> URL {
+    nonisolated func browserURL(_ path: String, project: String? = nil, query: [URLQueryItem] = []) -> URL {
         let url = origin.appending(path: path)
-        guard let project else { return url }
-        return url.appending(queryItems: [URLQueryItem(name: "project", value: project)])
+        var items: [URLQueryItem] = []
+        if let project { items.append(URLQueryItem(name: "project", value: project)) }
+        items.append(contentsOf: query)
+        return items.isEmpty ? url : url.appending(queryItems: items)
     }
 
     private func call(_ route: String, method: String = "GET", body: Data? = nil,
@@ -220,11 +254,17 @@ actor WorkspaceClient {
         _ = try await call("login", method: "POST", body: JSONEncoder().encode(["password": password]))
     }
 
-    func connect(folder: URL, project: String, apply: Bool, astra: Bool, workspaceID: String) async throws -> Repository {
-        struct Input: Encodable { let project: String; let repo: String; let apply: Bool; let astra: Bool }
-        let body = Input(project: project, repo: folder.path, apply: apply, astra: astra)
+    func connect(folder: URL, project: String, apply: Bool, allowDirty: Bool = true, astra: Bool, workspaceID: String) async throws -> Repository {
+        struct Input: Encodable { let project: String; let repo: String; let apply: Bool; let allowDirty: Bool; let astra: Bool }
+        let body = Input(project: project, repo: folder.path, apply: apply, allowDirty: allowDirty, astra: astra)
         let response = try await call("repositories", method: "POST", body: JSONEncoder().encode(body), workspaceID: workspaceID)
         return try JSONDecoder().decode(Repository.self, from: response)
+    }
+
+    func savePreferences(project: String?, delivery: [String: String]?, workspaceID: String) async throws {
+        struct Input: Encodable { let project: String?; let delivery: [String: String]? }
+        let body = Input(project: project, delivery: delivery)
+        _ = try await call("preferences", method: "PATCH", body: JSONEncoder().encode(body), workspaceID: workspaceID)
     }
 
     // Keep the same take identifier over every retry, including a lost completion response.

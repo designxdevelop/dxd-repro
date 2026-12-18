@@ -61,7 +61,8 @@ test('pair from the browser, deliver one phone clip into its repo and revoke acc
     project: 'Storefront', notes: 'Recorded on a phone', id: receipt.data.id, markers: [{ atMs: 8100, text: 'See this total' }],
   })
   expect((await readFile(join(setup.root, 'calls.jsonl'), 'utf8')).trim().split('\n')).toHaveLength(1)
-  await page.getByRole('button', { name: 'Phones & tablets' }).click()
+  await page.getByRole('button', { name: 'Settings' }).click()
+  await modal.getByRole('button', { name: /Open Wi-Fi phone pairing/ }).click()
   await modal.getByRole('button', { name: 'Revoke Lab phone' }).click()
   await page.getByRole('button', { name: 'Revoke access' }).click()
   await expect(modal.getByText('Lab phone')).toHaveCount(0)

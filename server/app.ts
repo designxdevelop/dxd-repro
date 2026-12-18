@@ -1,18 +1,21 @@
 import express, { type ErrorRequestHandler, type Express, type Response } from 'express'
 import { execFile } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { open } from 'node:fs/promises'
+import { mkdir, open, writeFile } from 'node:fs/promises'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import { z } from 'zod'
 import { agentActive, CHUNK_SIZE, MAX_BYTES, type Workspace } from '../shared/types.ts'
 import { Agents } from './agents.ts'
 import { Devices } from './devices.ts'
 import { protectOrigin, protectOwner, unauthorized, type Config } from './access.ts'
-import { createMcpServer } from './mcp.ts'
+import { createMcpServer, previewTimes } from './mcp.ts'
 import { findExecutable, getAudio, getFrame } from './media.ts'
 import { PluginInstaller } from './plugin.ts'
 import { completeSchema, markersWithin, Recordings } from './recordings.ts'
+import { preferencesPatchSchema, SettingsStore } from './settings.ts'
 import { identifier, isShared, metadataSchema, nameSchema, RequestError, reserveWorkspace, Store } from './store.ts'
+import { downloadWhisperModel, whisperCliAvailable } from './transcription.ts'
 
 function sendMedia(res: Response, file: string) {
   res.sendFile(file, { dotfiles: 'allow', cacheControl: false, lastModified: false })
@@ -88,12 +91,23 @@ export function createApp(config: Config) {
   }
 }
 
+function formatMs(ms: number) {
+  const sec = Math.floor(Math.max(0, ms) / 1000)
+  return String(Math.floor(sec / 60)).padStart(2, '0') + ':' + String(sec % 60).padStart(2, '0')
+}
+
 function openWorkspace(config: Config, release: () => void) {
   const app = express()
   const store = new Store(config.dataDir)
-  const agents = new Agents(store, !!config.publicOrigin)
-  const plugin = new PluginInstaller(store, !!config.publicOrigin, !config.publicOrigin && !!findExecutable('codex'))
-  const jobs = new Recordings(store, agents)
+  const settings = new SettingsStore(config.dataDir)
+  const hosted = !!config.publicOrigin
+  const agents = new Agents(store, hosted, undefined, undefined, undefined, settings)
+  const plugin = new PluginInstaller(
+    store,
+    hosted,
+    () => !hosted && (Boolean(findExecutable('codex')) || agents.availability === 'ready'),
+  )
+  const jobs = new Recordings(store, agents, settings, hosted)
   const devices = new Devices(store, jobs, agents, config.publicOrigin)
   // Browsers never reveal a folder's real path, so the local server shows the macOS picker.
   const canPickFolder = !config.publicOrigin && process.platform === 'darwin'
@@ -111,15 +125,61 @@ function openWorkspace(config: Config, release: () => void) {
     next()
   })
   app.get('/api/workspace', (_req, res) => {
+    const recordings = store.list().map(item => {
+      if (!agentActive(item)) return item
+      const log = agents.liveLog(item.id)
+      return log && item.run ? { ...item, run: { ...item.run, log } } : item
+    })
     const workspace: Workspace = {
       authenticated: true, requiresPassword: !!config.password, workspaceId: store.workspaceId,
-      transcription: jobs.transcription, media: jobs.media,
-      projects: store.projects(), recordings: store.list(), connections: store.connections(),
+      transcription: jobs.transcription, transcriptionInfo: jobs.transcriptionInfo, media: jobs.media,
+      projects: store.projects(), recordings, connections: store.connections(),
       repositories: config.publicOrigin ? [] : store.repositories(), localAgent: agents.availability,
       folderPicker: canPickFolder,
-      astra: agents.astra, plugin: plugin.state, devices: devices.list(),
+      astra: agents.astra, plugin: plugin.state,
+      settings: config.publicOrigin
+        ? { openaiKeySource: null, openAiTranscription: false, codexBin: '' }
+        : settings.view(process.env.REPRO_OPENAI_API_KEY),
+      preferences: settings.preferences(store.workspaceId),
+      devices: devices.list(),
     }
     res.json(workspace)
+  })
+
+  app.patch('/api/settings', (req, res) => {
+    if (config.publicOrigin) throw new RequestError(403, 'Settings can only be changed on a local Repro workspace.')
+    settings.updateSettings(req.body)
+    agents.refreshConfig()
+    jobs.refreshCapabilities()
+    res.json({
+      settings: settings.view(process.env.REPRO_OPENAI_API_KEY),
+      transcriptionInfo: jobs.transcriptionInfo,
+      transcription: jobs.transcription,
+      astra: agents.astra,
+      localAgent: agents.availability,
+      plugin: plugin.state,
+    })
+  })
+  app.post('/api/settings/whisper', async (_req, res) => {
+    if (config.publicOrigin) throw new RequestError(403, 'Whisper setup is only available on a local Repro workspace.')
+    if (!whisperCliAvailable()) {
+      throw new RequestError(400, 'Install the Whisper CLI first (brew install openai-whisper).')
+    }
+    try {
+      await downloadWhisperModel()
+    } catch (error) {
+      throw new RequestError(502, error instanceof Error ? error.message : 'Could not download the Whisper model.')
+    }
+    jobs.refreshCapabilities()
+    res.json({ transcriptionInfo: jobs.transcriptionInfo, transcription: jobs.transcription })
+  })
+  app.patch('/api/preferences', (req, res) => {
+    const patch = preferencesPatchSchema.parse(req.body)
+    if (patch.project && !store.projects().includes(patch.project)) {
+      throw new RequestError(400, 'Choose an existing project.')
+    }
+    settings.updatePreferences(patch)
+    res.json(settings.preferences(store.workspaceId))
   })
 
   app.post('/api/devices', async (req, res) => {
@@ -135,7 +195,7 @@ function openWorkspace(config: Config, release: () => void) {
   })
   app.post('/api/plugin', async (req, res) => {
     const { project, confirmReplace } = z.strictObject({
-      project: nameSchema, confirmInstall: z.literal(true), confirmReplace: z.literal(true).optional(),
+      project: nameSchema.nullable(), confirmInstall: z.literal(true), confirmReplace: z.literal(true).optional(),
     }).parse(req.body)
     res.status(201).json(await plugin.install(project, res.locals.origin, confirmReplace))
   })
@@ -157,6 +217,9 @@ function openWorkspace(config: Config, release: () => void) {
   })
   app.post('/api/repositories', async (req, res) => {
     res.status(201).json(await agents.bind(req.body))
+  })
+  app.patch('/api/repositories/:id', async (req, res) => {
+    res.json(await agents.update(identifier.parse(req.params.id), req.body))
   })
   app.delete('/api/repositories/:id', (req, res) => {
     agents.unlink(identifier.parse(req.params.id))
@@ -199,6 +262,77 @@ function openWorkspace(config: Config, release: () => void) {
     res.status(202).json(item)
   })
 
+  app.get('/api/recordings/:id/handoff', async (req, res) => {
+    const id = identifier.parse(req.params.id)
+    const item = store.require(id)
+    if (!item.durationMs) throw new RequestError(409, 'Video is still processing.')
+
+    const framePaths: string[] = []
+    const frameTimes: { atMs: number; path: string }[] = []
+    if (!config.publicOrigin && jobs.media) {
+      const framesDir = join(store.directory(id), 'frames')
+      await mkdir(framesDir, { recursive: true, mode: 0o700 })
+      const times = previewTimes(item)
+      for (const [index, atMs] of times.entries()) {
+        const framePath = join(framesDir, `frame-${index}.jpg`)
+        if (!existsSync(framePath)) {
+          const jpeg = await getFrame(store.video(id), atMs).catch(() => undefined)
+          if (!jpeg) continue
+          await writeFile(framePath, jpeg, { mode: 0o600 })
+        }
+        framePaths.push(framePath)
+        frameTimes.push({ atMs, path: framePath })
+      }
+    }
+
+    const lines: string[] = [
+      `# Bug report: ${item.title}`,
+      `- Project: ${item.project} · Duration: ${formatMs(item.durationMs)} · Source: ${item.source}`,
+    ]
+    if (item.notes.trim()) lines.push('', '## Notes', item.notes.trim())
+    if (item.markers.length) {
+      lines.push('', '## Markers')
+      for (const marker of item.markers) {
+        lines.push(`- [${formatMs(marker.atMs)}] ${marker.text || 'Marked moment'}`)
+      }
+    }
+    if (item.transcript.length) {
+      lines.push('', '## Narration transcript')
+      let chars = 0
+      for (const segment of item.transcript.slice(0, 200)) {
+        const entry = `- [${formatMs(segment.atMs)}] ${segment.text}`
+        if (chars + entry.length > 16_000) {
+          lines.push('- ... (transcript truncated)')
+          break
+        }
+        lines.push(entry)
+        chars += entry.length
+      }
+    }
+    if (item.run?.analysis?.state === 'ready') {
+      lines.push('', '## Video review', item.run.analysis.text)
+    }
+    if (!config.publicOrigin) {
+      lines.push('', '## Local files')
+      lines.push(`- Video MP4: \`${store.video(id)}\``)
+      const transcriptFile = join(store.directory(id), 'transcript.txt')
+      if (existsSync(transcriptFile)) lines.push(`- Transcript file: \`${transcriptFile}\``)
+      for (const frame of frameTimes) {
+        lines.push(`- Keyframe [${formatMs(frame.atMs)}]: \`${frame.path}\``)
+      }
+    }
+    lines.push('', '## Instructions')
+    lines.push('Inspect the recording evidence above, reproduce the issue in this repository, implement and verify the smallest focused fix, and do not commit or push.')
+
+    const secretKey = settings.get().openaiApiKey || process.env.REPRO_OPENAI_API_KEY?.trim()
+    let prompt = lines.join('\n').replace(/rp_[a-zA-Z0-9_-]{43}/g, '[redacted]')
+    if (secretKey) prompt = prompt.replaceAll(secretKey, '[redacted]')
+    res.json({
+      prompt,
+      ...(config.publicOrigin ? {} : { videoPath: store.video(id) }),
+      framePaths,
+    })
+  })
   app.get('/api/recordings/:id/:file', (req, res) => {
     const item = store.require(req.params.id)
     if (!item.durationMs) throw new RequestError(409, 'Video is still processing.')

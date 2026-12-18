@@ -80,6 +80,10 @@ type LibraryProps = {
   notify: (text: string) => void
   refresh: () => Promise<unknown>
   disabled: boolean
+  compact?: boolean
+  media?: boolean
+  onRecord?: () => void
+  onUpload?: () => void
 }
 const filters = ['All statuses', 'Drafts', 'Queued', 'In progress', 'For review', 'Resolved', 'Failed']
 
@@ -95,7 +99,7 @@ function matches(item: Recording, filter: string) {
   }
 }
 
-export function Library({ items, open, notify, refresh, disabled }: LibraryProps) {
+export function Library({ items, open, notify, refresh, disabled, compact, media, onRecord, onUpload }: LibraryProps) {
   const [filter, setFilter] = useState(filters[0])
   const [query, setQuery] = useState('')
   const [remove, setRemove] = useState<Recording>()
@@ -112,10 +116,16 @@ export function Library({ items, open, notify, refresh, disabled }: LibraryProps
   }, [searching])
   function hideSearch() { setQuery(''); setSearching(false) }
 
-  return <section className="library" aria-labelledby="recent-title">
+  return <section className={'library' + (compact ? ' compact' : '')} aria-labelledby="recent-title">
     <div className="section-title library-title">
-      <h2 id="recent-title">Recordings</h2>
+      {compact ? <h1 id="recent-title">Recordings</h1> : <h2 id="recent-title">Recordings</h2>}
       <div className="library-tools">
+        {compact && onUpload && <button type="button" className="secondary compact-action" onClick={onUpload} disabled={disabled || !media}>
+          <Upload size={15} /><span>Upload video</span>
+        </button>}
+        {compact && onRecord && <button type="button" className="secondary compact-action" onClick={onRecord} disabled={disabled}>
+          <Monitor size={15} /><span>Record in browser</span>
+        </button>}
         {searching ? <div className="search">
           <Search size={15} /><input type="text" value={query} ref={search} aria-label="Search recordings" placeholder="Search recordings"
             onKeyDown={event => { if (event.key === 'Escape') hideSearch() }}

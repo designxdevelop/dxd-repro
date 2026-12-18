@@ -1,5 +1,5 @@
 import { execFile, spawn } from 'node:child_process'
-import { lstat, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { lstat, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { parseArgs, promisify, stripVTControlCharacters } from 'node:util'
@@ -12,7 +12,7 @@ import { previewTimes } from '../server/mcp.ts'
 import { findExecutable, getFrame } from '../server/media.ts'
 
 const exec = promisify(execFile)
-const usage = 'npm run agent -- --repo <Git root> --project <name> [--watch] [--apply] [--model <id>]'
+const usage = 'npm run agent -- --repo <Git root> --project <name> [--watch] [--apply] [--allow-dirty] [--model <id>]'
 class RunnerError extends Error {}
 type LocalOptions = Omit<Repository, 'id'>
 type Options = LocalOptions & { watch: boolean }
@@ -35,12 +35,20 @@ export async function options(args: string[]): Promise<Options> {
   const { values } = parseArgs({ args, options: {
     repo: { type: 'string' }, project: { type: 'string' }, model: { type: 'string' },
     watch: { type: 'boolean', default: false }, apply: { type: 'boolean', default: false },
+    'allow-dirty': { type: 'boolean', default: false },
   } })
   const project = values.project?.trim()
   if (!values.repo || !project || project.length > 100 || /\p{C}/u.test(project)) throw new RunnerError(usage)
   validateModel(values.model)
   const repo = values.repo.startsWith('~/') ? values.repo : resolve(values.repo)
-  return { ...values, repo, project }
+  return {
+    repo,
+    project,
+    model: values.model,
+    watch: values.watch,
+    apply: values.apply,
+    ...(values['allow-dirty'] ? { allowDirty: true } : {}),
+  }
 }
 
 // Keep the MCP credential, unrelated shell credentials and Git overrides out of subprocesses.
@@ -64,15 +72,61 @@ function changes(repo: string) {
   return git(repo, 'status', '--porcelain', '--untracked-files=normal')
 }
 
-export async function validateRepo(repo: string, apply: boolean): Promise<string> {
+export async function validateRepo(repo: string, apply: boolean, allowDirty = false): Promise<string> {
   const path = repo.startsWith('~/') ? join(homedir(), repo.slice(2)) : repo
   if (!isAbsolute(path) || /[\n\r\0]/.test(path)) throw new RunnerError('Choose an absolute repository path.')
   const root = await realpath(path).catch(() => { throw new RunnerError('Repository directory not found.') })
   if (await git(root, 'rev-parse', '--show-toplevel') !== root) throw new RunnerError('Choose the Git working tree root.')
-  if (apply && await changes(root)) {
-    throw new RunnerError('Review the local changes before allowing edits. Choose a clean checkout or read-only triage.')
+  if (apply && !allowDirty && await changes(root)) {
+    throw new RunnerError('Review the local changes before allowing edits. Choose a clean checkout, allow uncommitted changes, or use read-only triage.')
   }
   return root
+}
+
+function unquoteGitPath(raw: string) {
+  const cleaned = raw.includes(' -> ') ? raw.split(' -> ').at(-1)! : raw
+  if (cleaned.startsWith('"') && cleaned.endsWith('"')) {
+    return cleaned.slice(1, -1).replace(/\\(.)/g, '$1')
+  }
+  return cleaned
+}
+
+export async function captureLocalDiff(repo: string): Promise<{ diff?: string; changedFiles: string[] }> {
+  const status = await changes(repo).catch(() => '')
+  if (!status.trim()) return { changedFiles: [] }
+  const lines = status.split('\n').filter(Boolean)
+  const changedFiles: string[] = []
+  const untracked: string[] = []
+  for (const line of lines) {
+    const code = line.slice(0, 2)
+    const file = unquoteGitPath(line.slice(3).trim())
+    if (!file) continue
+    if (changedFiles.length < 50) changedFiles.push(file)
+    if (code === '??') untracked.push(file)
+  }
+
+  const parts: string[] = []
+  const trackedDiff = await git(repo, 'diff', '--no-color').catch(() => '')
+  if (trackedDiff.trim()) parts.push(trackedDiff.trimEnd())
+  const stagedDiff = await git(repo, 'diff', '--cached', '--no-color').catch(() => '')
+  if (stagedDiff.trim()) parts.push(stagedDiff.trimEnd())
+
+  for (const file of untracked.slice(0, 10)) {
+    const full = join(repo, file)
+    const info = await lstat(full).catch(() => undefined)
+    if (!info?.isFile() || info.size > 64 * 1024) continue
+    const buf = await readFile(full).catch(() => undefined)
+    if (!buf || buf.includes(0)) continue
+    const text = buf.subarray(0, 4096).toString('utf8')
+    const fileLines = text.split('\n')
+    const header = `diff --git a/${file} b/${file}\nnew file mode 100644\n--- /dev/null\n+++ b/${file}\n@@ -0,0 +1,${fileLines.length} @@\n`
+    parts.push(header + fileLines.map(l => '+' + l).join('\n') + (buf.length > 4096 ? '\n...' : ''))
+  }
+
+  const combined = parts.join('\n\n').replace(/rp_[a-zA-Z0-9_-]{43}/g, '[redacted]')
+  if (!combined) return { changedFiles }
+  const diff = combined.length > 16_000 ? combined.slice(0, 16_000) + '\n... (diff truncated)' : combined
+  return { diff, changedFiles }
 }
 
 const identity = z.object({
@@ -202,7 +256,9 @@ function codexBinary(executable: string) {
 }
 
 // No shell interpolation. Only the final reply on stdout is relayed, never the Codex event log.
-function runCodex(options: LocalOptions, data: Evidence, signal: AbortSignal, binary: string) {
+function runCodex(
+  options: LocalOptions, data: Evidence, signal: AbortSignal, binary: string, onLog?: (chunk: string) => void,
+) {
   const args = ['exec', '--ephemeral', '--ignore-user-config', '--disable', 'apps', '--disable', 'hooks',
     '--disable', 'multi_agent', '--disable', 'multi_agent_v2', '-c', 'mcp_servers={}', '-c', 'plugins={}',
     '--sandbox', options.apply ? 'workspace-write' : 'read-only',
@@ -214,7 +270,7 @@ function runCodex(options: LocalOptions, data: Evidence, signal: AbortSignal, bi
   signal.throwIfAborted()
   return new Promise<string>((resolve, reject) => {
     const detached = process.platform !== 'win32'
-    const child = spawn(binary, args, { cwd: options.repo, env: childEnv(), detached, stdio: ['pipe', 'pipe', 'ignore'] })
+    const child = spawn(binary, args, { cwd: options.repo, env: childEnv(), detached, stdio: ['pipe', 'pipe', 'pipe'] })
     function terminate(signal: NodeJS.Signals) {
       if (!child.pid) return
       try {
@@ -233,6 +289,14 @@ function runCodex(options: LocalOptions, data: Evidence, signal: AbortSignal, bi
     child.stdout.setEncoding('utf8').on('data', chunk => {
       if (reply.length < 4000) reply += chunk
     })
+    if (onLog) {
+      child.stderr.setEncoding('utf8').on('data', chunk => {
+        const clean = stripVTControlCharacters(chunk).replace(/rp_[a-zA-Z0-9_-]{43}/g, '[redacted]')
+        if (clean) onLog(clean)
+      })
+    } else {
+      child.stderr.resume()
+    }
     child.on('error', () => reject(new RunnerError('Could not start Codex. Check the CLI installation.')))
     child.on('close', code => {
       deadline.removeEventListener('abort', stop)
@@ -251,6 +315,7 @@ function runCodex(options: LocalOptions, data: Evidence, signal: AbortSignal, bi
 // server storage, never from recording metadata or an MCP tool argument.
 export async function runLocalAgent(
   options: LocalOptions, recording: Recording, videoPath: string, signal: AbortSignal, executable = 'codex',
+  hooks?: { onLog?: (chunk: string) => void },
 ): Promise<string> {
   signal.throwIfAborted()
   const { title, project, notes, markers, durationMs, hasAudio, transcriptState } = recording
@@ -258,7 +323,7 @@ export async function runLocalAgent(
     throw new RunnerError('The recording does not match the selected project.')
   }
   validateModel(options.model)
-  const repo = await validateRepo(options.repo, options.apply)
+  const repo = await validateRepo(options.repo, options.apply, Boolean(options.allowDirty))
   if (repo !== options.repo) throw new RunnerError('The saved repository path changed. Reconnect it before running Codex.')
   const video = await lstat(videoPath).catch(() => undefined)
   if (!isAbsolute(videoPath) || !videoPath.endsWith('.mp4') || !video?.isFile() || !video.size ||
@@ -286,8 +351,8 @@ export async function runLocalAgent(
     const analysis = recording.run?.analysis
     const videoReview = analysis?.state === 'ready' ? analysis.text : undefined
     const report = { title, project, notes, markers, durationMs, hasAudio, transcriptState, transcript, nextTranscriptOffset, frameTimesMs, videoReview }
-    if (await validateRepo(repo, options.apply) !== repo) throw new RunnerError('Repository path changed during processing.')
-    return await runCodex({ ...options, repo }, { images, videoPath, report }, signal, binary)
+    if (await validateRepo(repo, options.apply, Boolean(options.allowDirty)) !== repo) throw new RunnerError('Repository path changed during processing.')
+    return await runCodex({ ...options, repo }, { images, videoPath, report }, signal, binary, hooks?.onLog)
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
@@ -296,7 +361,7 @@ export async function runLocalAgent(
 export async function processNext(client: Client, opts: Options, signal: AbortSignal, executable = 'codex') {
   const { project, apply, watch } = opts
   const binary = codexBinary(executable)
-  const repo = await validateRepo(opts.repo, apply)
+  const repo = await validateRepo(opts.repo, apply, Boolean(opts.allowDirty))
   const wait = await call(client, 'wait_for_feedback', { project, timeoutMs: watch ? 20_000 : 0 }, signal)
   if (wait.data.item === null) return 'empty'
   const { id, updatedAt } = checkItem(wait.data.item, project)
@@ -348,7 +413,7 @@ async function main() {
   const stop = new AbortController()
   process.once('SIGINT', () => stop.abort())
   process.once('SIGTERM', () => stop.abort())
-  const client = new Client({ name: 'repro-codex', version: '0.1.2' })
+  const client = new Client({ name: 'repro-codex', version: '0.1.3' })
   const transport = new StreamableHTTPClientTransport(endpoint(process.env.REPRO_URL), {
     requestInit: { headers: { Authorization: 'Bearer ' + token }, redirect: 'error' },
   })

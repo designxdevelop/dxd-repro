@@ -41,6 +41,7 @@ final class Recorder {
     @ObservationIgnored private var startTime: TimeInterval = 0
     @ObservationIgnored private var capture: (any Capturing)?
     @ObservationIgnored private var discarded = false
+    @ObservationIgnored private var lastPreferencesSignature: String?
     @ObservationIgnored var statusChanged: () -> Void = {}
     @ObservationIgnored var openPanel: () -> Void = {}
     @ObservationIgnored var hidePanel: () -> Void = {}
@@ -71,6 +72,7 @@ final class Recorder {
         }
     }
     var latest: Workspace.Existing? { workspace?.recordings.first { $0.project == project } }
+    var hasActiveBackgroundWork: Bool { workspace?.recordings.contains(where: \.activeWork) == true }
     var offline: Bool { workspace?.media != true }
     var working: Bool { phase != .idle }
     var active: Bool { phase == .recording }
@@ -105,11 +107,19 @@ final class Recorder {
 
     private var key: String { "workspace." + (workspace?.workspaceId ?? "offline") }
 
+    private func syncPreferences(project: String? = nil, delivery: [String: String]? = nil) {
+        guard let ws = workspace else { return }
+        let client = runtime.client
+        let workspaceID = ws.workspaceId
+        Task { try? await client.savePreferences(project: project, delivery: delivery, workspaceID: workspaceID) }
+    }
+
     func choose(project: String) {
         guard !working, workspace?.projects.contains(project) == true else { return }
         self.project = project
         defaults.set(project, forKey: key)
         restoreChoice()
+        syncPreferences(project: project)
     }
 
     func choose(delivery: Delivery) {
@@ -122,6 +132,7 @@ final class Recorder {
         self.delivery = delivery
         defaults.set(preference, forKey: key + ".delivery." + project)
         notice = nil
+        syncPreferences(delivery: [project: preference])
     }
 
     private func restoreChoice() {
@@ -135,6 +146,23 @@ final class Recorder {
         guard !working else { return }
         self.workspace = workspace
         signIn = false
+        let serverPrefs = workspace.preferences?.workspaceId == workspace.workspaceId ? workspace.preferences : nil
+        let signature = serverPrefs.map { prefs in
+            (prefs.project ?? "") + "|" + (prefs.delivery ?? [:]).sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ",")
+        }
+        if let serverPrefs, signature != lastPreferencesSignature {
+            lastPreferencesSignature = signature
+            if let serverProject = serverPrefs.project, workspace.projects.contains(serverProject) {
+                defaults.set(serverProject, forKey: key)
+            }
+            if let map = serverPrefs.delivery {
+                for (proj, value) in map {
+                    defaults.set(value, forKey: key + ".delivery." + proj)
+                }
+            }
+        } else if serverPrefs == nil {
+            lastPreferencesSignature = nil
+        }
         let name = defaults.string(forKey: key) ?? "General"
         project = workspace.projects.contains(name) ? name : workspace.projects.first ?? "General"
         restoreChoice()
@@ -178,12 +206,13 @@ final class Recorder {
         } catch { show(error) }
     }
 
-    func link(_ folder: URL, project: String, apply: Bool, astra: Bool) async {
+    func link(_ folder: URL, project: String, apply: Bool, allowDirty: Bool = true, astra: Bool) async {
         guard let workspace, !working, !loading else { return }
         self.error = nil
         loading = true
         do {
-            let repo = try await runtime.client.connect(folder: folder, project: project, apply: apply, astra: astra,
+            let repo = try await runtime.client.connect(folder: folder, project: project, apply: apply,
+                                                        allowDirty: allowDirty, astra: astra,
                                                         workspaceID: workspace.workspaceId)
             update(try await runtime.client.fetch())
             choose(project: repo.project)
@@ -192,9 +221,13 @@ final class Recorder {
         loading = false
     }
 
-    func open(_ path: String = "") {
+    func open(_ path: String = "", query: [URLQueryItem] = []) {
         hidePanel()
-        NSWorkspace.shared.open(runtime.client.browserURL(path, project: project))
+        NSWorkspace.shared.open(runtime.client.browserURL(path, project: project, query: query))
+    }
+
+    func openLibrary() {
+        open("", query: [URLQueryItem(name: "view", value: "library")])
     }
 
     func reveal(_ take: Take? = nil) {

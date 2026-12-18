@@ -138,10 +138,10 @@ private final class MenuDelegate: NSObject, NSApplicationDelegate, NSPopoverDele
             NSSound.beep()
             return .terminateCancel
         }
-        if model.runtime.managed {
+        if model.runtime.managed && model.hasActiveBackgroundWork {
             let alert = NSAlert()
-            alert.messageText = "Quit Repro and its local workspace?"
-            alert.informativeText = "The web library, connected phones and Codex plugin will be offline. Any active agent run will stop."
+            alert.messageText = "Quit Repro while work is running?"
+            alert.informativeText = "An active recording conversion, transcription, or Codex run will stop."
             alert.addButton(withTitle: "Keep running")
             alert.addButton(withTitle: "Quit Repro")
             if alert.runModal() != .alertSecondButtonReturn { return .terminateCancel }

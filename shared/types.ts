@@ -7,6 +7,7 @@ export type Repository = {
   project: string
   repo: string
   apply: boolean
+  allowDirty?: boolean
   model?: string
   astra?: boolean
 }
@@ -14,9 +15,13 @@ export type AgentRun = {
   repositoryId: string
   state: 'waiting' | 'running' | 'review' | 'failed' | 'cancelled'
   apply: boolean
+  allowDirty?: boolean
   startedAt?: string
   endedAt?: string
   message?: string
+  log?: string
+  diff?: string
+  changedFiles?: string[]
   analysis?: { state: 'running' } | { state: 'ready'; text: string }
 }
 
@@ -65,17 +70,38 @@ export type Device = {
   lastUsedAt: string | null
   expiresAt: string | null
 }
+export type TranscriptionInfo = {
+  available: boolean
+  engine: 'whisper' | 'openai' | 'none'
+  whisperCli: boolean
+  whisperModel: boolean
+  downloadingModel: boolean
+  openAiTranscription: boolean
+}
+export type WorkspaceSettingsView = {
+  openaiKeySource: 'settings' | 'env' | null
+  openAiTranscription: boolean
+  codexBin: string
+}
+export type WorkspacePreferences = {
+  workspaceId: string
+  project?: string
+  delivery?: Record<string, string>
+}
 export type Workspace = {
   workspaceId: string
   authenticated: boolean
   requiresPassword: boolean
   transcription: boolean
+  transcriptionInfo: TranscriptionInfo
   media: boolean
   projects: string[]
   localAgent: 'ready' | 'unavailable' | 'remote'
   folderPicker: boolean
   astra: boolean
   plugin: 'available' | 'configured' | 'manual'
+  settings: WorkspaceSettingsView
+  preferences: WorkspacePreferences
   repositories: Repository[]
   connections: Connection[]
   devices: Device[]

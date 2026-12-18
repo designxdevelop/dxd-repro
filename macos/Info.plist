@@ -7,8 +7,8 @@
   <key>CFBundleExecutable</key><string>Repro</string>
   <key>CFBundleIdentifier</key><string>dev.repro.menubar</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
-  <key>CFBundleVersion</key><string>3</string>
-  <key>CFBundleShortVersionString</key><string>0.1.2</string>
+  <key>CFBundleVersion</key><string>4</string>
+  <key>CFBundleShortVersionString</key><string>0.1.3</string>
   <key>CFBundleURLTypes</key>
   <array>
     <dict>

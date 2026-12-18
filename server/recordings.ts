@@ -4,10 +4,11 @@ import {
 } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
-import { CHUNK_SIZE, MAX_BYTES, type Recording } from '../shared/types.ts'
+import { CHUNK_SIZE, MAX_BYTES, type Recording, type TranscriptionInfo } from '../shared/types.ts'
 import { mediaAvailable, prepareVideo } from './media.ts'
+import type { SettingsStore } from './settings.ts'
 import { identifier, metadataSchema, now, RequestError, Store } from './store.ts'
-import { transcribe, transcriptionAvailable } from './transcription.ts'
+import { transcribe, transcriptionStatus } from './transcription.ts'
 import type { Agents } from './agents.ts'
 
 export const completeSchema = metadataSchema.extend({
@@ -29,13 +30,40 @@ export class Recordings {
   private closed = false
   private cleanupTimer: NodeJS.Timeout
   readonly media = mediaAvailable()
-  readonly transcription = transcriptionAvailable()
 
-  constructor(readonly store: Store, private agents: Agents) {
+  constructor(
+    readonly store: Store,
+    private agents: Agents,
+    private settings?: SettingsStore,
+    private hosted = false,
+    private envOpenAiKey = process.env.REPRO_OPENAI_API_KEY?.trim(),
+  ) {
     this.collectAbandoned()
     this.cleanupTimer = setInterval(() => this.collectAbandoned(), 60 * 60_000)
     this.cleanupTimer.unref()
     this.pump()
+  }
+
+  private get transcriptionOptions() {
+    if (this.hosted) return {}
+    const config = this.settings?.get()
+    return {
+      openAiKey: config?.openaiApiKey?.trim() || this.envOpenAiKey?.trim() || undefined,
+      openAiTranscription: Boolean(config?.openAiTranscription),
+    }
+  }
+
+  get transcriptionInfo(): TranscriptionInfo {
+    return transcriptionStatus(this.transcriptionOptions)
+  }
+
+  get transcription(): boolean {
+    return this.transcriptionInfo.available
+  }
+
+  refreshCapabilities() {
+    this.pump()
+    this.agents.pump()
   }
 
   private source(id: string) {
@@ -193,7 +221,7 @@ export class Recordings {
   }
 
   private async listen(id: string, signal: AbortSignal) {
-    const transcript = this.transcription ? await transcribe(this.store.video(id), signal) : []
+    const transcript = this.transcription ? await transcribe(this.store.video(id), signal, this.transcriptionOptions) : []
     signal.throwIfAborted()
     const path = join(this.store.directory(id), 'transcript.txt')
     writeFileSync(path + '.tmp', transcript.map(line => '[' + line.atMs + 'ms] ' + line.text).join('\n'), { mode: 0o600 })

@@ -2,21 +2,22 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { createRoot } from 'react-dom/client'
 import {
   ArrowLeft, CircleAlert, CircleHelp, Folder, FolderPlus, GitBranch,
-  GitFork, Plug, RefreshCw, Smartphone, Upload, X,
+  GitFork, Plug, RefreshCw, SlidersHorizontal, Upload, X,
 } from 'lucide-react'
 import { DEFAULT_PROJECT, MAX_BYTES, type Workspace } from '../shared/types.ts'
-import { readSetting, saveSetting, titleFor, useWorkspace } from './api.ts'
+import { api, readSetting, saveSetting, titleFor, useWorkspace } from './api.ts'
 import { example, Library, UploadProgress } from './Library.tsx'
 import { Devices } from './Devices.tsx'
 import { Recorder } from './Recorder.tsx'
 import { Review } from './Review.tsx'
+import { Settings } from './Settings.tsx'
 import { AddProject, Connections, ConnectRepo, Help, SignIn, type Changed } from './Setup.tsx'
 import { Brand, Confirmation, IconButton, McpIcon, Menu, Modal, Option, Spinner } from './ui.tsx'
 import { recoverUploads, Upload as UploadJob, type Delivery, type Transfer } from './uploads.ts'
 import './styles.css'
 
 type Mode = 'draft' | 'mcp' | 'codex'
-type Dialog = 'repo' | 'connections' | 'help' | 'project' | 'queue' | 'leave' | 'devices'
+type Dialog = 'repo' | 'connections' | 'help' | 'project' | 'queue' | 'leave' | 'devices' | 'settings'
 type Restored = Awaited<ReturnType<typeof recoverUploads>>[number]
 
 function route() {
@@ -27,6 +28,7 @@ function initialDialog(): Dialog | undefined {
     case '/setup/devices': return 'devices'
     case '/setup/repository': return 'repo'
     case '/setup/codex': return 'connections'
+    case '/setup/settings': return 'settings'
   }
 }
 const path = (id: string) => id ? '/recordings/' + id : '/'
@@ -64,7 +66,10 @@ function ImportClip({ file, delivery, close, submit }: {
 function WorkspaceView({ workspace, refresh, error, onActive }: {
   workspace: Workspace; refresh: () => Promise<Workspace | undefined>; error: string; onActive: (active: boolean) => void
 }) {
-  const [selected, select] = useState(() => new URLSearchParams(location.search).get('project') || readSetting('project', DEFAULT_PROJECT))
+  const serverPrefs = workspace.preferences?.workspaceId === workspace.workspaceId ? workspace.preferences : undefined
+  const [selected, select] = useState(() =>
+    new URLSearchParams(location.search).get('project') || serverPrefs?.project || readSetting('project', DEFAULT_PROJECT))
+  const [recorderOpen, setRecorderOpen] = useState(() => new URLSearchParams(location.search).get('view') !== 'library')
   const [id, setId] = useState(route)
   const [dialog, setDialog] = useState<Dialog | undefined>(initialDialog)
   const [connectProject, setConnectProject] = useState<string>()
@@ -81,6 +86,8 @@ function WorkspaceView({ workspace, refresh, error, onActive }: {
   const next = useRef('')
   const busy = useRef(false)
   const notification = useRef<number | undefined>(undefined)
+  const pendingPrefs = useRef(0)
+  const lastServerPrefs = useRef(JSON.stringify(serverPrefs ?? null))
   const project = workspace.projects.includes(selected) ? selected : DEFAULT_PROJECT
   const repoFor = (name: string) => workspace.repositories.find(repo => repo.project === name)
   const item = id === 'example' ? example : workspace.recordings.find(recording => recording.id === id)
@@ -89,7 +96,7 @@ function WorkspaceView({ workspace, refresh, error, onActive }: {
   const canRun = workspace.localAgent === 'ready' && !!repository && (!repository.astra || workspace.astra)
   const workspaceId = workspace.workspaceId
   const deliveryKey = (name: string) => 'workspace:' + workspaceId + ':delivery:' + name
-  const destination = destinations.get(deliveryKey(project)) ?? readSetting<string>(deliveryKey(project), 'draft')
+  const destination = destinations.get(deliveryKey(project)) ?? serverPrefs?.delivery?.[project] ?? readSetting<string>(deliveryKey(project), 'draft')
   const delivery: Delivery = {
     project, share: destination === 'mcp',
     repositoryId: canRun && repository.id === destination ? repository.id : undefined,
@@ -97,7 +104,32 @@ function WorkspaceView({ workspace, refresh, error, onActive }: {
   function chooseProject(name: string) {
     select(name)
     saveSetting('project', name)
+    pendingPrefs.current++
+    void api('preferences', 'PATCH', { project: name })
+      .catch(() => {})
+      .finally(() => { pendingPrefs.current-- })
   }
+  useEffect(() => {
+    const serialized = JSON.stringify(serverPrefs ?? null)
+    if (serialized === lastServerPrefs.current) return
+    lastServerPrefs.current = serialized
+    if (!serverPrefs || busy.current || pendingPrefs.current > 0) return
+    if (serverPrefs.project && workspace.projects.includes(serverPrefs.project)) {
+      select(serverPrefs.project)
+      saveSetting('project', serverPrefs.project)
+    }
+    if (serverPrefs.delivery) {
+      setDestinations(previous => {
+        const updated = new Map(previous)
+        for (const [proj, val] of Object.entries(serverPrefs.delivery!)) {
+          const key = 'workspace:' + workspaceId + ':delivery:' + proj
+          updated.set(key, val)
+          saveSetting(key, val)
+        }
+        return updated
+      })
+    }
+  }, [serverPrefs, workspace.projects, workspaceId])
   const markActive = useCallback((value: boolean) => {
     setActive(value)
     onActive(value)
@@ -190,6 +222,10 @@ function WorkspaceView({ workspace, refresh, error, onActive }: {
     const key = deliveryKey(name)
     saveSetting(key, value)
     setDestinations(previous => new Map(previous).set(key, value))
+    pendingPrefs.current++
+    void api('preferences', 'PATCH', { delivery: { [name]: value } })
+      .catch(() => {})
+      .finally(() => { pendingPrefs.current-- })
   }
   const change: Changed = async (name, mode) => {
     const updated = await refresh()
@@ -259,8 +295,8 @@ function WorkspaceView({ workspace, refresh, error, onActive }: {
             title={repository ? repository.repo : 'Connect repo'} disabled={active} onClick={() => setDialog('repo')}>
             <GitBranch size={16} /><span>{repository ? (repository.apply ? 'Edits allowed' : 'Review only') : 'Connect repo'}</span>
           </button>}
-          <button type="button" className="nav-link devices" aria-label="Devices · Phones & tablets" title="Phones & tablets" disabled={active}
-            onClick={() => setDialog('devices')}><Smartphone size={16} /><span>Devices</span></button>
+          <button type="button" className="nav-link settings-link" aria-label="Settings" title="Settings" disabled={active}
+            onClick={() => setDialog('settings')}><SlidersHorizontal size={16} /><span>Settings</span></button>
           <button type="button" className="nav-link integrations" aria-label="Agent connections · Codex & MCP" title="Agent connections" disabled={active}
             onClick={() => setDialog('connections')}><Plug size={17} /><span>Codex &amp; MCP</span></button>
           <IconButton label="Help and shortcuts" onClick={() => setDialog('help')}><CircleHelp size={18} /></IconButton>
@@ -279,6 +315,7 @@ function WorkspaceView({ workspace, refresh, error, onActive }: {
         navigate('')
       }} notify={notify} refresh={refresh} editing={editing}
         connect={target => { setConnectProject(target); setDialog('repo') }} connections={() => setDialog('connections')}
+        openSettings={() => setDialog('settings')}
         makeCopy={async () => {
           const response = await fetch('/example.mp4')
           if (!response.ok) throw new Error()
@@ -291,16 +328,18 @@ function WorkspaceView({ workspace, refresh, error, onActive }: {
           <p>It may have been deleted or belong to another workspace.</p>
           <button className="secondary" type="button" onClick={() => navigate('')}><ArrowLeft size={16} />Back to recordings</button></main>
       : <main className="page home-page">
-          <Recorder delivery={delivery} repository={repository} setDelivery={chooseDelivery}
+          {recorderOpen && <Recorder delivery={delivery} repository={repository} setDelivery={chooseDelivery}
             createUpload={createUpload} media={workspace.media} notify={notify} onActive={markActive}
-            filePicker={() => fileRef.current?.click()} />
+            onHide={() => setRecorderOpen(false)} filePicker={() => fileRef.current?.click()} />}
           <input type="file" ref={fileRef} hidden accept=".webm,.mov,.mp4,.m4v,video/webm,video/mp4,video/quicktime"
             aria-label="Choose video file" onChange={event => {
               chooseFile(event.target.files?.[0])
               event.target.value = ''
             }} />
           <Library key={project} items={workspace.recordings.filter(row => row.project === project)}
-            open={navigate} notify={notify} refresh={refresh} disabled={active} />
+            open={navigate} notify={notify} refresh={refresh} disabled={active}
+            compact={!recorderOpen} media={workspace.media}
+            onRecord={() => setRecorderOpen(true)} onUpload={() => fileRef.current?.click()} />
         </main>}
     {file && <ImportClip file={file.video} delivery={file.delivery} close={() => setFile(undefined)} submit={(title, notes, target) => {
       const job = createUpload(undefined, file.workspaceId)
@@ -310,12 +349,15 @@ function WorkspaceView({ workspace, refresh, error, onActive }: {
     }} />}
     {dragging && <div className="drop-zone"><Upload size={32} />Drop video to upload<small>MP4, WebM or MOV · 1 GiB max</small></div>}
     {dialog === 'repo' && <ConnectRepo {...setupProps} project={connectProject ?? currentProject}
+      openSettings={() => setDialog('settings')}
       fixedProject={!!connectProject || (!!item && item.id !== 'example' && !repository)} />}
     {dialog === 'project' && <AddProject {...setupProps}
       changed={async name => { await change(name); navigate('') }} />}
     {dialog === 'connections' && <Connections {...setupProps} />}
+    {dialog === 'settings' && <Settings workspace={workspace} close={close} changed={change}
+      openDevices={() => setDialog('devices')} notify={notify} />}
     {dialog === 'devices' && <Devices {...setupProps} />}
-    {dialog === 'help' && <Help {...setupProps} />}
+    {dialog === 'help' && <Help {...setupProps} openSettings={() => setDialog('settings')} />}
     {dialog === 'queue' && <Modal title="Send to MCP" icon={<McpIcon />} close={close} className="compact">
       <p className="intro">No agent is connected to {project} yet. You can queue recordings now and connect a client later.</p>
       <div className="actions">

@@ -231,3 +231,12 @@ test('a dangling symlink or unrecognized file counts as configured and remains u
   assert.deepEqual(store.connections(), [])
   assert.equal(existsSync(calls), false)
 })
+
+test('installer supports All projects (null) for multi-repository workflows', async t => {
+  const { dataDir, file, store, installer } = await profile(t)
+  const origin = await localWorkspace(t, dataDir)
+  const created = await installer.install(null, origin)
+  assert.equal(created.project, null)
+  const saved = JSON.parse(await readFile(file, 'utf8'))
+  assert.equal(store.authenticate(saved.token), created.id)
+})
