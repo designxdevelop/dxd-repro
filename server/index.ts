@@ -6,7 +6,7 @@ import { verifyConfig } from './access.ts'
 import { createApp } from './app.ts'
 import { privatePaths, workspaceDir } from './paths.ts'
 
-process.umask(0o077)
+if (process.platform !== 'win32') process.umask(0o077)
 if (process.argv.includes('--managed') && process.env.REPRO_ORIGIN) {
   throw new Error('The menu bar workspace must be local. Start hosted Repro separately.')
 }
@@ -36,7 +36,7 @@ if (config.dev) {
     server: {
       middlewareMode: true, ws: { server },
       fs: { deny: [...privatePaths, config.dataDir + '/**'] },
-      watch: { ignored: [config.dataDir + '/**', '**/artifacts/**', '**/android/**', '**/ios/**', '**/macos/**'] },
+      watch: { ignored: [config.dataDir + '/**', '**/artifacts/**', '**/android/**', '**/ios/**', '**/macos/**', '**/windows/**'] },
     },
   })
   app.use(vite.middlewares)

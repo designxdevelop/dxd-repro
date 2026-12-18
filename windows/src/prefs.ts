@@ -1,0 +1,84 @@
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { dirname, join } from 'node:path'
+import type { CaptureSource } from './types.ts'
+
+export function appDataRoot(env = process.env): string {
+  return join(env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local'), 'Repro')
+}
+
+export interface DesktopPrefs {
+  source: CaptureSource
+  microphone: boolean
+  systemAudio: boolean
+  workspaces: Record<string, { project?: string; delivery?: Record<string, string> }>
+}
+
+const defaults: DesktopPrefs = {
+  source: 'display',
+  microphone: true,
+  systemAudio: false,
+  workspaces: {},
+}
+
+export class PrefsStore {
+  private readonly file: string
+  private data: DesktopPrefs
+
+  constructor(root = appDataRoot()) {
+    this.file = join(root, 'desktop-prefs.json')
+    this.data = this.load()
+  }
+
+  private load(): DesktopPrefs {
+    try {
+      if (!existsSync(this.file)) return structuredClone(defaults)
+      const raw = JSON.parse(readFileSync(this.file, 'utf8')) as Partial<DesktopPrefs>
+      return {
+        source: raw.source === 'android' ? 'android' : 'display',
+        microphone: typeof raw.microphone === 'boolean' ? raw.microphone : true,
+        systemAudio: Boolean(raw.systemAudio),
+        workspaces: raw.workspaces && typeof raw.workspaces === 'object' ? raw.workspaces : {},
+      }
+    } catch {
+      return structuredClone(defaults)
+    }
+  }
+
+  private save() {
+    mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 })
+    const tmp = this.file + '.tmp'
+    writeFileSync(tmp, JSON.stringify(this.data, null, 2) + '\n', { mode: 0o600 })
+    renameSync(tmp, this.file)
+  }
+
+  get(): DesktopPrefs {
+    return this.data
+  }
+
+  setAudioAndSource(patch: Partial<Pick<DesktopPrefs, 'source' | 'microphone' | 'systemAudio'>>) {
+    Object.assign(this.data, patch)
+    this.save()
+  }
+
+  project(workspaceId = 'offline'): string | undefined {
+    return this.data.workspaces[workspaceId]?.project
+  }
+
+  setProject(workspaceId: string, project: string) {
+    this.data.workspaces[workspaceId] ??= {}
+    this.data.workspaces[workspaceId].project = project
+    this.save()
+  }
+
+  delivery(workspaceId: string, project: string): string | undefined {
+    return this.data.workspaces[workspaceId]?.delivery?.[project]
+  }
+
+  setDelivery(workspaceId: string, project: string, value: string) {
+    this.data.workspaces[workspaceId] ??= {}
+    this.data.workspaces[workspaceId].delivery ??= {}
+    this.data.workspaces[workspaceId].delivery[project] = value
+    this.save()
+  }
+}

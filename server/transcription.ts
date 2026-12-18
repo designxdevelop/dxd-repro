@@ -1,16 +1,13 @@
-import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { accessSync, constants, createReadStream, createWriteStream, existsSync, statSync } from 'node:fs'
 import { link, mkdir, mkdtemp, readFile, rm, stat } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { pipeline } from 'node:stream/promises'
-import { promisify } from 'node:util'
 import { MAX_DURATION_MS, type TimedText, type TranscriptionInfo } from '../shared/types.ts'
+import { execCommand } from './exec.ts'
 import { findExecutable, writeNarration } from './media.ts'
 import { workspaceDir } from './paths.ts'
-
-const run = promisify(execFile)
 
 // OpenAI's multilingual base model. Pin the digest from the official manifest
 // at https://github.com/openai/whisper/blob/main/whisper/__init__.py .
@@ -267,17 +264,23 @@ export async function transcribe(
     await writeNarration(videoPath, audio, signal)
     if (!(await hasSound(audio, signal))) return []
     signal?.throwIfAborted()
-    await run(whisper.binary, [
+    const env: NodeJS.ProcessEnv = {
+      PATH: process.env.PATH, HOME: homedir(), TMPDIR: directory,
+      PYTHONUTF8: '1', PYTHONDONTWRITEBYTECODE: '1',
+    }
+    if (process.platform === 'win32') {
+      for (const name of ['SystemRoot', 'WINDIR', 'PATHEXT', 'ComSpec', 'TEMP', 'TMP', 'USERPROFILE', 'LOCALAPPDATA', 'APPDATA']) {
+        if (process.env[name]) env[name] = process.env[name]
+      }
+    }
+    await execCommand(whisper.binary, [
       audio, '--model', whisper.model, '--output_format', 'json', '--output_dir', directory,
       '--device', 'cpu', '--fp16', 'False', '--threads', '4', '--verbose', 'False',
       '--condition_on_previous_text', 'False',
     ], {
       cwd: directory, timeout: 30 * 60_000, killSignal: 'SIGKILL', signal,
       maxBuffer: 2 * 1024 * 1024,
-      env: {
-        PATH: process.env.PATH, HOME: homedir(), TMPDIR: directory,
-        PYTHONUTF8: '1', PYTHONDONTWRITEBYTECODE: '1',
-      },
+      env,
     })
     signal?.throwIfAborted()
     // The Whisper CLI can exit successfully after skipping a failed input.

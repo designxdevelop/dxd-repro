@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Repro</title>
+  <link rel="stylesheet" href="popover.css" />
+</head>
+<body>
+  <div id="app" class="app">
+    <header class="header">
+      <div class="brand">
+        <span class="mark" aria-hidden="true"></span>
+        <span class="brand-name">Repro</span>
+        <span class="sep">/</span>
+        <select id="project-select" class="project-select" aria-label="Project"></select>
+      </div>
+      <div class="header-actions">
+        <button id="settings-btn" type="button" class="icon-btn" title="Settings &amp; transcription" aria-label="Settings">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
+        </button>
+        <div class="menu-wrap">
+          <button id="more-btn" type="button" class="icon-btn" title="More options" aria-label="More options">
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/><circle cx="5" cy="12" r="1"/></svg>
+          </button>
+          <div id="more-menu" class="menu" hidden>
+            <button type="button" data-action="library">Open library</button>
+            <button type="button" data-action="connect">Connect repository…</button>
+            <button type="button" data-action="manage-repos">Manage repositories…</button>
+            <button type="button" data-action="codex">Codex &amp; MCP…</button>
+            <button type="button" data-action="settings">Settings…</button>
+            <button type="button" data-action="devices">Pair phone (beta)…</button>
+            <hr />
+            <button type="button" data-action="reveal">Show local recordings</button>
+            <button type="button" data-action="refresh">Refresh workspace</button>
+            <hr />
+            <button type="button" data-action="quit">Quit Repro</button>
+          </div>
+        </div>
+      </div>
+    </header>
+
+    <section id="connect-sheet" class="sheet" hidden>
+      <h2>Connect repository</h2>
+      <p id="connect-path" class="muted mono-path"></p>
+      <label class="field">
+        <span>Project name</span>
+        <input id="connect-project" type="text" maxlength="100" />
+      </label>
+      <label class="check-row">
+        <input id="connect-apply" type="checkbox" />
+        <span>Allow local edits</span>
+      </label>
+      <p id="connect-apply-hint" class="muted small"></p>
+      <label id="connect-dirty-wrap" class="check-row" hidden>
+        <input id="connect-dirty" type="checkbox" checked />
+        <span>Allow uncommitted changes</span>
+      </label>
+      <label id="connect-astra-wrap" class="check-row" hidden>
+        <input id="connect-astra" type="checkbox" />
+        <span>Astra video review</span>
+      </label>
+      <button id="connect-astra-link" type="button" class="link-btn small" hidden>Configure OpenAI API key in Settings for Astra</button>
+      <p class="muted small">On Stop, Repro starts Codex in this folder.</p>
+      <p id="connect-error" class="error-text small" hidden></p>
+      <button id="connect-submit" type="button" class="cta">Connect for review</button>
+      <button id="connect-cancel" type="button" class="ghost">Cancel</button>
+    </section>
+
+    <section id="source-picker-sheet" class="sheet" hidden>
+      <div class="picker-head">
+        <h2>Choose screen or window</h2>
+        <button id="picker-cancel" type="button" class="link-btn">Cancel</button>
+      </div>
+      <div id="picker-grid" class="picker-grid"></div>
+    </section>
+
+    <main id="main-content">
+      <section class="meter">
+        <div id="timer-display" class="timer">00:00</div>
+        <div class="status-line">
+          <span id="status-dot" class="dot"></span>
+          <span id="status-label">Opening workspace</span>
+        </div>
+      </section>
+
+      <section id="idle-panel" class="panel">
+        <div id="login-box" class="row-gap" hidden>
+          <div class="inline-form">
+            <input id="password-input" type="password" placeholder="Workspace password" />
+            <button id="login-btn" type="button" class="secondary">Unlock</button>
+          </div>
+        </div>
+
+        <div class="controls-grid">
+          <select id="source-select" class="ctrl" aria-label="Recording source">
+            <option value="display">Screen or window</option>
+            <option value="android">Android via USB</option>
+          </select>
+          <button id="audio-btn" type="button" class="ctrl">Mic on</button>
+        </div>
+
+        <div id="audio-popover" class="inline-card" hidden>
+          <label class="check-row"><input id="mic-check" type="checkbox" checked /><span>PC microphone</span></label>
+          <label id="sys-audio-row" class="check-row"><input id="sys-audio-check" type="checkbox" /><span>System audio</span></label>
+        </div>
+
+        <p id="source-hint" class="muted small" hidden></p>
+
+        <div class="delivery-row">
+          <span class="muted">On stop</span>
+          <select id="delivery-select" class="ctrl" aria-label="On stop">
+            <option value="draft">Save draft</option>
+            <option value="mcp">Send to MCP</option>
+            <option value="codex">Run Codex</option>
+          </select>
+        </div>
+
+        <button id="binding-hint" type="button" class="link-btn small" hidden></button>
+        <p id="delivery-hint" class="muted small" hidden></p>
+
+        <textarea id="notes-input" class="notes" rows="2" maxlength="4000" placeholder="What needs fixing?" hidden></textarea>
+
+        <button id="primary-btn" type="button" class="cta">Start recording</button>
+
+        <div id="notices" class="notices">
+          <div id="error-row" class="notice-row" hidden>
+            <span id="error-text" class="error-text small"></span>
+            <button id="retry-connect-btn" type="button" class="link-btn small">Retry</button>
+          </div>
+          <p id="notice-text" class="muted small" hidden></p>
+          <button id="transcription-link" type="button" class="link-btn small" hidden>Speech transcription is off · Set up in Settings</button>
+          <div id="outbox-row" class="outbox-row" hidden>
+            <button id="outbox-folder-btn" type="button" class="link-btn small"></button>
+            <button id="outbox-retry-btn" type="button" class="link-btn small" hidden>Retry upload</button>
+          </div>
+        </div>
+      </section>
+
+      <section id="live-panel" class="panel" hidden>
+        <div class="live-meta">
+          <span id="live-mode"></span>
+          <span id="mark-count" class="muted">0 marks</span>
+        </div>
+        <input id="marker-input" type="text" class="marker-input" maxlength="500" placeholder="Add a note to this moment" />
+        <div class="live-actions">
+          <button id="mark-btn" type="button" class="secondary">Mark</button>
+          <button id="stop-btn" type="button" class="cta">Stop recording</button>
+        </div>
+        <div class="live-foot">
+          <span id="shortcut-hint" class="muted small"></span>
+          <button id="discard-btn" type="button" class="link-btn small">Discard</button>
+        </div>
+        <div id="discard-confirm" class="inline-card" hidden>
+          <span class="small">Discard this recording?</span>
+          <div class="inline-btns">
+            <button id="discard-yes" type="button" class="danger-btn">Discard</button>
+            <button id="discard-no" type="button" class="secondary">Keep</button>
+          </div>
+        </div>
+      </section>
+
+      <section id="progress-panel" class="panel" hidden>
+        <p id="progress-label" class="small">Finishing recording…</p>
+        <div class="progress-track"><div id="progress-fill" class="progress-fill"></div></div>
+      </section>
+
+      <footer id="footer" class="footer">
+        <button id="latest-btn" type="button" class="latest-btn" hidden>
+          <div>
+            <div id="latest-title" class="latest-title"></div>
+            <div id="latest-summary" class="muted small"></div>
+          </div>
+          <span>›</span>
+        </button>
+        <div class="footer-links">
+          <button id="footer-connect-btn" type="button" class="link-btn">Connect repo</button>
+          <div class="footer-right">
+            <button id="notes-toggle-btn" type="button" class="icon-btn" title="Add notes" aria-label="Add feedback notes">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
+            </button>
+            <button id="library-btn" type="button" class="link-btn">Library</button>
+          </div>
+        </div>
+      </footer>
+    </main>
+  </div>
+  <script src="popover.js"></script>
+</body>
+</html>

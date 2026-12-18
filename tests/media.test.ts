@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
-import { getAudio, getFrame, mediaAvailable, prepareVideo, readSoundtrack, writeNarration } from '../server/media.ts'
+import { getAudio, getFrame, h264EncodeArgs, mediaAvailable, prepareVideo, readSoundtrack, writeNarration } from '../server/media.ts'
 import { defaultModelPath, transcribe, transcriptionAvailable, transcriptionStatus } from '../server/transcription.ts'
+import { trySymlinkFile, writeNodeStub } from './helpers.ts'
 
 const run = promisify(execFile)
 const ffmpeg = (...args: string[]) => run('ffmpeg', ['-nostdin', '-v', 'error', '-threads', '1', ...args], { timeout: 15_000 })
@@ -31,13 +32,14 @@ function setEnv(t: TestContext, key: string, value: string) {
 async function source(dir: string, webm = false) {
   // Extensionless on purpose, like the assembled browser upload.
   const video = join(dir, 'source')
+  const h264 = webm ? [] : [...(await h264EncodeArgs(undefined, { fast: true })), '-pix_fmt', 'yuv420p']
   await ffmpeg(
     '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=2:duration=2',
     '-f', 'lavfi', '-i', 'sine=frequency=550:duration=2',
     '-metadata', 'title=private-title', '-threads:v', '1',
     ...(webm
       ? ['-c:v', 'libvpx', '-c:a', 'libopus', '-f', 'webm', '-live', '1']
-      : ['-c:v', 'libx264', '-c:a', 'aac', '-f', 'mp4']),
+      : [...h264, '-c:a', 'aac', '-f', 'mp4']),
     video,
   )
   return video
@@ -70,7 +72,7 @@ test('screen recordings mix delayed microphone and stereo system audio on the vi
     '-itsoffset', '1', '-f', 'lavfi', '-i', 'sine=frequency=700:sample_rate=44100:duration=1',
     '-itsoffset', '0.3', '-f', 'lavfi', '-i', 'sine=frequency=1200:sample_rate=48000:duration=2.5',
     '-map', '0:v', '-map', '1:a', '-map', '2:a', '-ac:a:1', '2',
-    '-c:v', 'libx264', '-threads:v', '1', '-c:a', 'aac', input,
+    ...(await h264EncodeArgs(undefined, { fast: true })), '-pix_fmt', 'yuv420p', '-c:a', 'aac', input,
   )
   const signal = new AbortController().signal
   const info = await prepareVideo(input, dir, signal, 'screen')
@@ -108,7 +110,7 @@ test('a screen capture never mixes a third audio stream into the recording', asy
     '-f', 'lavfi', '-i', 'color=black:s=160x90:r=5:d=1',
     ...[500, 1100, 1900].flatMap(hz => ['-f', 'lavfi', '-i', `sine=frequency=${hz}:duration=1`]),
     '-map', '0:v', '-map', '1:a', '-map', '2:a', '-map', '3:a',
-    '-c:v', 'libx264', '-threads:v', '1', '-c:a', 'pcm_s16le', input,
+    ...(await h264EncodeArgs(undefined, { fast: true })), '-pix_fmt', 'yuv420p', '-c:a', 'pcm_s16le', input,
   )
   await prepareVideo(input, dir, undefined, 'screen')
   const wav = await getAudio(join(dir, 'video.mp4'), 0, 500)
@@ -123,7 +125,7 @@ test('a delayed single capture track keeps its leading silence for Whisper', asy
   await ffmpeg(
     '-f', 'lavfi', '-i', 'color=blue:s=160x90:r=5:d=2',
     '-itsoffset', '0.6', '-f', 'lavfi', '-i', 'sine=frequency=900:duration=1',
-    '-c:v', 'libx264', '-threads:v', '1', '-c:a', 'aac', input,
+    ...(await h264EncodeArgs(undefined, { fast: true })), '-pix_fmt', 'yuv420p', '-c:a', 'aac', input,
   )
   await prepareVideo(input, dir, undefined, 'screen')
   const speech = join(dir, 'narration.wav')
@@ -180,7 +182,7 @@ test('live WebM with no duration becomes seekable MP4 with a poster and bounded 
 test('MOV without a microphone is playable and frame dimensions stay bounded', async t => {
   const dir = await scratch(t)
   const input = join(dir, 'portrait.mov')
-  await ffmpeg('-f', 'lavfi', '-i', 'color=blue:s=960x1920:r=1:d=1', '-c:v', 'libx264', '-threads:v', '1', input)
+  await ffmpeg('-f', 'lavfi', '-i', 'color=blue:s=960x1920:r=1:d=1', ...(await h264EncodeArgs(undefined, { fast: true })), '-pix_fmt', 'yuv420p', input)
   const info = await prepareVideo(input, dir)
   assert.deepEqual(info, { width: 960, height: 1920, durationMs: 1000, hasAudio: false })
   const output = join(dir, 'video.mp4')
@@ -199,15 +201,17 @@ test('rejects damaged, playlist, symlink, audio-only, and oversized duration wit
   await writeFile(input, 'ffconcat version 1.0\nfile example.mp4\n')
   await assert.rejects(prepareVideo(input, dir), /playable/)
   const link = join(dir, 'link')
-  await symlink(input, link)
-  await assert.rejects(prepareVideo(link, dir), /playable/)
+  if (await trySymlinkFile(input, link)) {
+    await assert.rejects(prepareVideo(link, dir), /playable/)
+  }
   const audio = join(dir, 'audio.m4a')
   await ffmpeg('-f', 'lavfi', '-i', 'sine=duration=1', '-c:a', 'aac', audio)
   await assert.rejects(prepareVideo(audio, dir), /video track/)
+  const mp4H264 = await h264EncodeArgs(undefined, { fast: true })
   for (const ext of ['mp4', 'webm']) {
     const long = join(dir, 'long.' + ext)
     await ffmpeg('-f', 'lavfi', '-i', 'color=red:s=64x64:r=1/901:d=2703',
-      ...(ext === 'mp4' ? ['-c:v', 'libx264'] : ['-c:v', 'libvpx', '-live', '1']),
+      ...(ext === 'mp4' ? [...mp4H264, '-pix_fmt', 'yuv420p'] : ['-c:v', 'libvpx', '-live', '1']),
       '-threads:v', '1', long)
     await assert.rejects(prepareVideo(long, dir), /30 minutes/)
   }
@@ -234,7 +238,7 @@ test('local Whisper receives only a WAV and explicit model, returns timed speech
   const dir = await scratch(t)
   const video = await source(dir)
   const model = join(dir, 'model.pt')
-  const binary = join(dir, 'whisper')
+  const binary = join(dir, process.platform === 'win32' ? 'whisper.cmd' : 'whisper')
   setEnv(t, 'REPRO_WHISPER_MODEL', 'off')
   setEnv(t, 'REPRO_WHISPER_BIN', binary)
   assert.equal(transcriptionAvailable(), false)
@@ -242,24 +246,24 @@ test('local Whisper receives only a WAV and explicit model, returns timed speech
   process.env.REPRO_WHISPER_MODEL = model
   await writeFile(model, 'test-only model')
   assert.equal(transcriptionAvailable(), false)
-  await writeFile(binary, `#!/usr/bin/env node
+  writeNodeStub(dir, 'whisper', `
     const fs = require('node:fs')
     const model = process.argv[process.argv.indexOf('--model') + 1]
     if (model !== ${JSON.stringify(model)} || fs.readFileSync(process.argv[2]).toString('ascii', 0, 4) !== 'RIFF') process.exit(1)
     fs.writeFileSync('narration.json', JSON.stringify({segments: [
       { start: 0.123, text: ' Fix the button. ' }, { start: 0.7, text: ' ' }
     ]}))
-  `, { mode: 0o700 })
+  `)
   assert.equal(transcriptionAvailable(), true)
   assert.deepEqual(await transcribe(video), [{ atMs: 123, text: 'Fix the button.' }])
   const silent = join(dir, 'silent.mp4')
   await ffmpeg('-f', 'lavfi', '-i', 'anullsrc=channel_layout=mono:sample_rate=48000:d=1', '-c:a', 'aac', silent)
   assert.deepEqual(await transcribe(silent), [])
-  await writeFile(binary, '#!/usr/bin/env node\nprocess.exit(0)\n')
+  writeNodeStub(dir, 'whisper', 'process.exit(0)')
   await assert.rejects(transcribe(video), /Local transcription failed/)
 
   const marker = join(dir, 'ready')
-  await writeFile(binary, `#!/usr/bin/env node
+  writeNodeStub(dir, 'whisper', `
     const fs = require('node:fs')
     const marker = ${JSON.stringify(marker)}
     fs.writeFileSync(marker + '.tmp', process.cwd())

@@ -1,17 +1,16 @@
-import { execFile, spawn } from 'node:child_process'
 import { lstat, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
-import { parseArgs, promisify, stripVTControlCharacters } from 'node:util'
+import { parseArgs, stripVTControlCharacters } from 'node:util'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js'
 import { z } from 'zod'
 import { MAX_BYTES, MAX_DURATION_MS, MAX_MARKERS, type Recording, type Repository } from '../shared/types.ts'
+import { execCommand, findExecutable, killProcessTree, spawnCommand } from '../server/exec.ts'
 import { previewTimes } from '../server/mcp.ts'
-import { findExecutable, getFrame } from '../server/media.ts'
+import { getFrame } from '../server/media.ts'
 
-const exec = promisify(execFile)
 const usage = 'npm run agent -- --repo <Git root> --project <name> [--watch] [--apply] [--allow-dirty] [--model <id>]'
 class RunnerError extends Error {}
 type LocalOptions = Omit<Repository, 'id'>
@@ -53,19 +52,27 @@ export async function options(args: string[]): Promise<Options> {
 
 // Keep the MCP credential, unrelated shell credentials and Git overrides out of subprocesses.
 function childEnv() {
-  const names = ['PATH', 'HOME', 'USER', 'LOGNAME', 'LANG', 'LC_ALL', 'TMPDIR', 'TEMP', 'TMP', 'SystemRoot', 'CODEX_HOME']
+  const names = [
+    'PATH', 'HOME', 'USER', 'LOGNAME', 'LANG', 'LC_ALL', 'TMPDIR', 'TEMP', 'TMP',
+    'SystemRoot', 'WINDIR', 'ComSpec', 'PATHEXT', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA',
+    'ProgramFiles', 'ProgramFiles(x86)', 'CODEX_HOME',
+  ]
   return Object.fromEntries(names.filter(name => process.env[name]).map(name => [name, process.env[name]]))
 }
 
 async function git(repo: string, ...args: string[]) {
   try {
-    const { stdout } = await exec('git', ['--no-optional-locks', '-c', 'core.fsmonitor=false', ...args], {
+    const { stdout } = await execCommand(findExecutable('git') || 'git', ['--no-optional-locks', '-c', 'core.fsmonitor=false', ...args], {
       cwd: repo, env: childEnv(), encoding: 'utf8', timeout: 15_000,
     })
-    return stdout.trimEnd()
+    return String(stdout).trimEnd()
   } catch {
     throw new RunnerError('Cannot inspect the repository. Choose the root of a trusted Git working tree.')
   }
+}
+
+function samePath(a: string, b: string) {
+  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b
 }
 
 function changes(repo: string) {
@@ -76,7 +83,8 @@ export async function validateRepo(repo: string, apply: boolean, allowDirty = fa
   const path = repo.startsWith('~/') ? join(homedir(), repo.slice(2)) : repo
   if (!isAbsolute(path) || /[\n\r\0]/.test(path)) throw new RunnerError('Choose an absolute repository path.')
   const root = await realpath(path).catch(() => { throw new RunnerError('Repository directory not found.') })
-  if (await git(root, 'rev-parse', '--show-toplevel') !== root) throw new RunnerError('Choose the Git working tree root.')
+  const top = await realpath(await git(root, 'rev-parse', '--show-toplevel')).catch(() => '')
+  if (!top || !samePath(top, root)) throw new RunnerError('Choose the Git working tree root.')
   if (apply && !allowDirty && await changes(root)) {
     throw new RunnerError('Review the local changes before allowing edits. Choose a clean checkout, allow uncommitted changes, or use read-only triage.')
   }
@@ -270,14 +278,8 @@ function runCodex(
   signal.throwIfAborted()
   return new Promise<string>((resolve, reject) => {
     const detached = process.platform !== 'win32'
-    const child = spawn(binary, args, { cwd: options.repo, env: childEnv(), detached, stdio: ['pipe', 'pipe', 'pipe'] })
-    function terminate(signal: NodeJS.Signals) {
-      if (!child.pid) return
-      try {
-        if (detached) process.kill(-child.pid, signal)
-        else child.kill(signal)
-      } catch { /* already exited */ }
-    }
+    const child = spawnCommand(binary, args, { cwd: options.repo, env: childEnv(), detached, stdio: ['pipe', 'pipe', 'pipe'] })
+    const terminate = (sig: NodeJS.Signals) => killProcessTree(child, sig, detached)
     let hardStop: NodeJS.Timeout | undefined
     const stop = () => {
       terminate('SIGTERM')
@@ -286,16 +288,16 @@ function runCodex(
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(20 * 60_000)])
     deadline.addEventListener('abort', stop, { once: true })
     let reply = ''
-    child.stdout.setEncoding('utf8').on('data', chunk => {
+    child.stdout!.setEncoding('utf8').on('data', chunk => {
       if (reply.length < 4000) reply += chunk
     })
     if (onLog) {
-      child.stderr.setEncoding('utf8').on('data', chunk => {
+      child.stderr!.setEncoding('utf8').on('data', chunk => {
         const clean = stripVTControlCharacters(chunk).replace(/rp_[a-zA-Z0-9_-]{43}/g, '[redacted]')
         if (clean) onLog(clean)
       })
     } else {
-      child.stderr.resume()
+      child.stderr!.resume()
     }
     child.on('error', () => reject(new RunnerError('Could not start Codex. Check the CLI installation.')))
     child.on('close', code => {
@@ -306,8 +308,8 @@ function runCodex(
         reject(new RunnerError('Codex stopped without a usable result. Check CLI sign-in, trust and model access.'))
       } else resolve(reply.trim().slice(0, 3800))
     })
-    child.stdin.on('error', () => { /* an early exit is handled by close */ })
-    child.stdin.end(prompt(data, options.apply))
+    child.stdin!.on('error', () => { /* an early exit is handled by close */ })
+    child.stdin!.end(prompt(data, options.apply))
   })
 }
 
@@ -324,7 +326,7 @@ export async function runLocalAgent(
   }
   validateModel(options.model)
   const repo = await validateRepo(options.repo, options.apply, Boolean(options.allowDirty))
-  if (repo !== options.repo) throw new RunnerError('The saved repository path changed. Reconnect it before running Codex.')
+  if (!samePath(repo, options.repo)) throw new RunnerError('The saved repository path changed. Reconnect it before running Codex.')
   const video = await lstat(videoPath).catch(() => undefined)
   if (!isAbsolute(videoPath) || !videoPath.endsWith('.mp4') || !video?.isFile() || !video.size ||
     video.size > MAX_BYTES * 2 || durationMs < 1 || durationMs > MAX_DURATION_MS) {
@@ -351,7 +353,7 @@ export async function runLocalAgent(
     const analysis = recording.run?.analysis
     const videoReview = analysis?.state === 'ready' ? analysis.text : undefined
     const report = { title, project, notes, markers, durationMs, hasAudio, transcriptState, transcript, nextTranscriptOffset, frameTimesMs, videoReview }
-    if (await validateRepo(repo, options.apply, Boolean(options.allowDirty)) !== repo) throw new RunnerError('Repository path changed during processing.')
+    if (!samePath(await validateRepo(repo, options.apply, Boolean(options.allowDirty)), repo)) throw new RunnerError('Repository path changed during processing.')
     return await runCodex({ ...options, repo }, { images, videoPath, report }, signal, binary, hooks?.onLog)
   } finally {
     await rm(dir, { recursive: true, force: true })

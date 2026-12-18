@@ -1,0 +1,507 @@
+import { startAndroidCapture, startScreenCapture, type ActiveCapture } from './capture.ts'
+import type { ReproDesktopApi } from './preload.ts'
+import type { CaptureSource, DeliveryMode, DesktopBridgeState } from './types.ts'
+
+declare global {
+  interface Window {
+    reproDesktop: ReproDesktopApi
+  }
+}
+
+const desktop = window.reproDesktop
+const el = <T extends HTMLElement>(id: string) => document.getElementById(id) as T
+
+let current: DesktopBridgeState | null = null
+let activeCapture: ActiveCapture | null = null
+let connectFolder: string | null = null
+let pickingScreen = false
+let showNotes = false
+
+function formatTime(sec: number): string {
+  const m = String(Math.floor(sec / 60)).padStart(2, '0')
+  const s = String(sec % 60).padStart(2, '0')
+  return `${m}:${s}`
+}
+
+function scheduleResize() {
+  requestAnimationFrame(() => {
+    const height = el('app').getBoundingClientRect().height
+    void desktop.resize(Math.ceil(height))
+  })
+}
+
+function renderLatest(s: DesktopBridgeState) {
+  const latestBtn = el<HTMLButtonElement>('latest-btn')
+  const recordings = s.workspace?.recordings ?? []
+  const latest = recordings.find(r => r.project === s.project)
+  if (!latest) {
+    latestBtn.hidden = true
+    return
+  }
+  latestBtn.hidden = false
+  el('latest-title').textContent = latest.title
+  const summary = latest.run?.state === 'running'
+    ? 'Codex is working…'
+    : latest.run?.state === 'review'
+      ? 'Codex finished · Ready for review'
+      : latest.run?.state === 'failed'
+        ? (latest.run.message || 'Run failed')
+        : latest.status === 'queued'
+          ? 'Shared with MCP'
+          : 'Saved in library'
+  el('latest-summary').textContent = summary
+  latestBtn.onclick = () => { void desktop.openWeb('recordings/' + latest.id) }
+}
+
+function renderConnectSheet() {
+  const sheet = el('connect-sheet')
+  const main = el('main-content')
+  const picker = el('source-picker-sheet')
+  if (pickingScreen) {
+    sheet.hidden = true
+    picker.hidden = false
+    main.hidden = true
+    scheduleResize()
+    return
+  }
+  picker.hidden = true
+  if (!connectFolder) {
+    sheet.hidden = true
+    main.hidden = false
+    return
+  }
+  sheet.hidden = false
+  main.hidden = true
+  el('connect-path').textContent = connectFolder
+  const apply = el<HTMLInputElement>('connect-apply').checked
+  el('connect-apply-hint').textContent = apply
+    ? 'Codex can modify files in this checkout. Review changes in Git before committing.'
+    : 'Codex will investigate and reply without editing files.'
+  el('connect-dirty-wrap').hidden = !apply
+  const hasAstra = Boolean(current?.workspace?.astra)
+  el('connect-astra-wrap').hidden = !hasAstra
+  el('connect-astra-link').hidden = hasAstra
+  const btn = el<HTMLButtonElement>('connect-submit')
+  btn.textContent = apply ? 'Connect & allow edits' : 'Connect for review'
+  const proj = el<HTMLInputElement>('connect-project').value.trim()
+  btn.disabled = Boolean(current?.loading) || !proj || proj.length > 100
+  const errEl = el('connect-error')
+  if (current?.error) {
+    errEl.textContent = current.error
+    errEl.hidden = false
+  } else {
+    errEl.hidden = true
+  }
+  scheduleResize()
+}
+
+function render(s: DesktopBridgeState) {
+  current = s
+  const projects = s.workspace?.projects ?? [s.project]
+  const projSelect = el<HTMLSelectElement>('project-select')
+  projSelect.innerHTML = ''
+  for (const name of projects) {
+    const opt = document.createElement('option')
+    opt.value = name
+    opt.textContent = name
+    if (name === s.project) opt.selected = true
+    projSelect.appendChild(opt)
+  }
+  projSelect.disabled = s.phase !== 'idle' || !s.workspace || Boolean(connectFolder)
+  el<HTMLButtonElement>('settings-btn').disabled = !s.workspace || s.phase !== 'idle'
+  el<HTMLButtonElement>('more-btn').disabled = s.phase !== 'idle'
+
+  const timer = el('timer-display')
+  timer.textContent = s.phase === 'idle' ? '00:00' : formatTime(s.elapsedSec)
+  const dot = el('status-dot')
+  dot.classList.toggle('recording', s.phase === 'recording')
+
+  const offline = !s.workspace?.media
+  const statusMap: Record<DesktopBridgeState['phase'], string> = {
+    idle: s.loading && !s.workspace ? 'Opening workspace' : offline ? 'Local recording' : 'Ready to record',
+    selecting: s.source === 'android' ? 'Connecting device' : 'Choose screen or window',
+    recording: 'Recording',
+    finishing: 'Finishing recording',
+    sending: `Saving · ${Math.round(s.progress * 100)}%`,
+  }
+  el('status-label').textContent = statusMap[s.phase]
+
+  el('idle-panel').hidden = s.phase !== 'idle'
+  el('live-panel').hidden = s.phase !== 'recording'
+  el('progress-panel').hidden = s.phase !== 'finishing' && s.phase !== 'sending' && s.phase !== 'selecting'
+  if (s.phase === 'sending') {
+    el('progress-label').textContent = `Uploading recording (${Math.round(s.progress * 100)}%)…`
+    el<HTMLElement>('progress-fill').style.width = `${Math.round(s.progress * 100)}%`
+  } else if (s.phase === 'selecting') {
+    el('progress-label').textContent = s.source === 'android' ? 'Connecting to Android device…' : 'Starting capture…'
+    el<HTMLElement>('progress-fill').style.width = '100%'
+  } else if (s.phase === 'finishing') {
+    el('progress-label').textContent = 'Finishing recording…'
+    el<HTMLElement>('progress-fill').style.width = '100%'
+  }
+
+  if (s.phase === 'idle') {
+    el('login-box').hidden = !s.signInRequired
+    const sourceSel = el<HTMLSelectElement>('source-select')
+    sourceSel.value = s.source
+    sourceSel.disabled = s.screenRequested
+    el('audio-btn').textContent = s.microphone ? 'Mic on' : 'Mic off'
+    el<HTMLInputElement>('mic-check').checked = s.microphone
+    el<HTMLInputElement>('sys-audio-check').checked = s.systemAudio
+    el('sys-audio-row').hidden = s.source === 'android'
+
+    const needsAndroid = s.source === 'android' && !s.androidToolsReady
+    const sourceHint = el('source-hint')
+    if (needsAndroid) {
+      sourceHint.textContent = 'Android USB uses scrcpy and adb. Install them for Repro or record an emulator window.'
+      sourceHint.hidden = false
+    } else if (s.source === 'android') {
+      sourceHint.textContent = 'Connect one Android phone with USB debugging enabled.'
+      sourceHint.hidden = false
+    } else if (s.systemAudio) {
+      sourceHint.textContent = 'System loopback audio is on.'
+      sourceHint.hidden = false
+    } else {
+      sourceHint.hidden = true
+    }
+
+    const delSel = el<HTMLSelectElement>('delivery-select')
+    delSel.value = s.delivery
+    delSel.disabled = offline
+
+    const repo = s.workspace?.repositories?.find(r => r.project === s.project)
+    const bindHint = el<HTMLButtonElement>('binding-hint')
+    const delHint = el('delivery-hint')
+    if (!offline && s.delivery === 'codex' && repo) {
+      bindHint.textContent = repo.apply ? 'Codex can edit local files' : 'Codex will review without editing'
+      bindHint.title = repo.repo + ' · Edit repository settings'
+      bindHint.hidden = false
+      delHint.hidden = true
+    } else if (!offline && s.delivery === 'mcp') {
+      bindHint.hidden = true
+      delHint.textContent = `Agents connected to ${s.project} can read this clip.`
+      delHint.hidden = false
+    } else {
+      bindHint.hidden = true
+      delHint.hidden = true
+    }
+
+    const notesEl = el<HTMLTextAreaElement>('notes-input')
+    notesEl.hidden = !showNotes && !s.notes
+    if (notesEl.value !== s.notes) notesEl.value = s.notes
+
+    const primary = el<HTMLButtonElement>('primary-btn')
+    if (needsAndroid) {
+      primary.textContent = s.installingTools ? 'Installing Android USB tools…' : 'Install Android USB tools'
+      primary.disabled = s.installingTools
+    } else {
+      primary.textContent = s.screenRequested ? 'Choose screen or window' : 'Start recording'
+      primary.disabled = s.loading
+    }
+
+    const err = s.error || s.workspaceError
+    el('error-row').hidden = !err
+    if (err) el('error-text').textContent = err
+
+    const noticeEl = el('notice-text')
+    if (s.notice) {
+      noticeEl.textContent = s.notice
+      noticeEl.hidden = false
+    } else if (s.workspace && !s.workspace.media) {
+      noticeEl.textContent = 'Recordings stay on this PC. Install FFmpeg for the library and agent handoff.'
+      noticeEl.hidden = false
+    } else {
+      noticeEl.hidden = true
+    }
+
+    el('transcription-link').hidden = !(s.workspace?.transcription === false && s.microphone)
+
+    const outboxRow = el('outbox-row')
+    if (s.pending.length) {
+      outboxRow.hidden = false
+      el('outbox-folder-btn').textContent = `Saved on PC (${s.pending.length})`
+      const retryable = s.workspace?.media ? s.pending.find(item => item.workspaceId === s.workspace?.workspaceId) : undefined
+      const retryBtn = el<HTMLButtonElement>('outbox-retry-btn')
+      retryBtn.hidden = !retryable
+      if (retryable) {
+        retryBtn.onclick = () => { void desktop.retryTake(retryable.id) }
+      }
+    } else {
+      outboxRow.hidden = true
+    }
+  }
+
+  if (s.phase === 'recording') {
+    el('live-mode').textContent = s.source === 'android' ? 'Android USB' : 'Screen or window'
+    const count = s.markers.length
+    el('mark-count').textContent = count === 1 ? '1 mark' : `${count} marks`
+    el<HTMLButtonElement>('mark-btn').disabled = count >= 100
+    el('shortcut-hint').textContent = s.shortcutsActive ? 'Ctrl+Shift+M Mark · Ctrl+Shift+R Stop' : ''
+  }
+
+  const footer = el('footer')
+  footer.hidden = s.phase !== 'idle'
+  if (s.phase === 'idle') {
+    const hasRepo = Boolean(s.workspace?.repositories?.some(r => r.project === s.project))
+    const footConnect = el<HTMLButtonElement>('footer-connect-btn')
+    if (!hasRepo && !offline) {
+      footConnect.textContent = 'Connect repo'
+      footConnect.onclick = () => void openFolderPicker()
+    } else {
+      footConnect.textContent = 'Codex & MCP'
+      footConnect.disabled = !s.workspace
+      footConnect.onclick = () => { void desktop.openWeb('setup/codex') }
+    }
+    el<HTMLButtonElement>('library-btn').disabled = !s.workspace
+    renderLatest(s)
+  }
+
+  renderConnectSheet()
+  scheduleResize()
+}
+
+async function openFolderPicker() {
+  if (!current?.workspace) return
+  if (current.workspace.localAgent !== 'ready') {
+    await desktop.openWeb('setup/repository')
+    return
+  }
+  const picked = await desktop.pickFolder()
+  if (!picked) return
+  connectFolder = picked
+  const parts = picked.split(/[\\/]/).filter(Boolean)
+  el<HTMLInputElement>('connect-project').value = parts.at(-1) || 'Project'
+  el<HTMLInputElement>('connect-apply').checked = false
+  el<HTMLInputElement>('connect-dirty').checked = true
+  el<HTMLInputElement>('connect-astra').checked = false
+  renderConnectSheet()
+}
+
+async function openScreenPicker() {
+  const sources = await desktop.listSources()
+  const grid = el('picker-grid')
+  grid.innerHTML = ''
+  if (!sources.length) {
+    const empty = document.createElement('p')
+    empty.className = 'muted small'
+    empty.textContent = 'No screens or windows are available right now.'
+    grid.appendChild(empty)
+  }
+  for (const src of sources) {
+    const btn = document.createElement('button')
+    btn.type = 'button'
+    btn.className = 'picker-item'
+    const img = document.createElement('img')
+    img.src = src.thumbnail
+    img.alt = ''
+    const span = document.createElement('span')
+    span.textContent = src.name
+    btn.append(img, span)
+    btn.onclick = () => { void beginSelectedScreen(src.id) }
+    grid.appendChild(btn)
+  }
+  pickingScreen = true
+  renderConnectSheet()
+}
+
+async function beginSelectedScreen(sourceId: string) {
+  pickingScreen = false
+  renderConnectSheet()
+  if (!current) return
+  try {
+    activeCapture = await startScreenCapture({
+      sourceId,
+      microphone: current.microphone,
+      systemAudio: current.systemAudio,
+      onTelemetry: (sec, markers) => {
+        void desktop.updateCaptureState({ elapsedSec: sec, markers })
+      },
+      onTrackEnded: () => {
+        void stopRecording(false)
+      },
+    })
+  } catch (error) {
+    await desktop.updateCaptureState({ error: error instanceof Error ? error.message : 'Screen capture failed.' })
+  }
+}
+
+async function beginAndroid() {
+  if (!current) return
+  try {
+    activeCapture = await startAndroidCapture({
+      microphone: current.microphone,
+      onTelemetry: (sec, markers) => {
+        void desktop.updateCaptureState({ elapsedSec: sec, markers })
+      },
+    })
+  } catch (error) {
+    await desktop.updateCaptureState({ error: error instanceof Error ? error.message : 'Android capture failed.' })
+  }
+}
+
+async function stopRecording(discard = false) {
+  el('discard-confirm').hidden = true
+  const cap = activeCapture
+  activeCapture = null
+  if (!cap) return
+  await cap.stop(discard)
+}
+
+function markMoment() {
+  if (!activeCapture) return
+  const input = el<HTMLInputElement>('marker-input')
+  const added = activeCapture.mark(input.value)
+  if (added) input.value = ''
+}
+
+// Wire DOM events
+el('project-select').addEventListener('change', event => {
+  void desktop.setProject((event.target as HTMLSelectElement).value)
+})
+el('settings-btn').addEventListener('click', () => { void desktop.openWeb('setup/settings') })
+el('more-btn').addEventListener('click', event => {
+  event.stopPropagation()
+  const menu = el('more-menu')
+  menu.hidden = !menu.hidden
+})
+document.addEventListener('click', () => { el('more-menu').hidden = true })
+el('more-menu').addEventListener('click', event => {
+  const target = (event.target as HTMLElement).closest<HTMLButtonElement>('[data-action]')
+  if (!target) return
+  el('more-menu').hidden = true
+  switch (target.dataset.action) {
+    case 'library': void desktop.openWeb('', { view: 'library' }); break
+    case 'connect': void openFolderPicker(); break
+    case 'manage-repos': void desktop.openWeb('setup/repository'); break
+    case 'codex': void desktop.openWeb('setup/codex'); break
+    case 'settings': void desktop.openWeb('setup/settings'); break
+    case 'devices': void desktop.openWeb('setup/devices'); break
+    case 'reveal': void desktop.openRecordingsFolder(); break
+    case 'refresh': void desktop.refresh(); break
+    case 'quit': void desktop.quit(); break
+  }
+})
+
+el('login-btn').addEventListener('click', () => {
+  const input = el<HTMLInputElement>('password-input')
+  const val = input.value
+  input.value = ''
+  void desktop.login(val)
+})
+el('password-input').addEventListener('keydown', event => {
+  if (event.key === 'Enter') el('login-btn').click()
+})
+
+el('source-select').addEventListener('change', event => {
+  void desktop.setSource((event.target as HTMLSelectElement).value as CaptureSource)
+})
+el('audio-btn').addEventListener('click', () => {
+  el('audio-popover').hidden = !el('audio-popover').hidden
+  scheduleResize()
+})
+el('mic-check').addEventListener('change', event => {
+  void desktop.setAudio({ microphone: (event.target as HTMLInputElement).checked })
+})
+el('sys-audio-check').addEventListener('change', event => {
+  void desktop.setAudio({ systemAudio: (event.target as HTMLInputElement).checked })
+})
+
+el('delivery-select').addEventListener('change', event => {
+  const mode = (event.target as HTMLSelectElement).value as DeliveryMode
+  if (mode === 'codex' && current && !current.workspace?.repositories?.some(r => r.project === current?.project)) {
+    (event.target as HTMLSelectElement).value = current.delivery
+    void openFolderPicker()
+    return
+  }
+  void desktop.setDelivery(mode)
+})
+
+el('binding-hint').addEventListener('click', () => { void desktop.openWeb('setup/repository') })
+el('notes-toggle-btn').addEventListener('click', () => {
+  showNotes = !showNotes
+  const notes = el<HTMLTextAreaElement>('notes-input')
+  notes.hidden = !showNotes && !notes.value
+  if (!notes.hidden) notes.focus()
+  scheduleResize()
+})
+el('notes-input').addEventListener('input', event => {
+  void desktop.setNotes((event.target as HTMLTextAreaElement).value)
+})
+
+el('primary-btn').addEventListener('click', () => {
+  if (!current) return
+  if (current.source === 'android' && !current.androidToolsReady) {
+    void desktop.installAndroidTools()
+    return
+  }
+  if (current.source === 'android') {
+    void beginAndroid()
+    return
+  }
+  void openScreenPicker()
+})
+
+el('picker-cancel').addEventListener('click', () => {
+  pickingScreen = false
+  if (current?.screenRequested) void desktop.dismissScreenRequest()
+  renderConnectSheet()
+})
+
+el('connect-apply').addEventListener('change', renderConnectSheet)
+el('connect-project').addEventListener('input', renderConnectSheet)
+el('connect-astra-link').addEventListener('click', () => {
+  connectFolder = null
+  renderConnectSheet()
+  void desktop.openWeb('setup/settings')
+})
+el('connect-cancel').addEventListener('click', () => {
+  connectFolder = null
+  renderConnectSheet()
+})
+el('connect-submit').addEventListener('click', async () => {
+  if (!connectFolder) return
+  const apply = el<HTMLInputElement>('connect-apply').checked
+  await desktop.connectRepo({
+    repo: connectFolder,
+    project: el<HTMLInputElement>('connect-project').value.trim(),
+    apply,
+    allowDirty: apply ? el<HTMLInputElement>('connect-dirty').checked : false,
+    astra: el<HTMLInputElement>('connect-astra').checked,
+  })
+  if (!current?.error) {
+    connectFolder = null
+    renderConnectSheet()
+  }
+})
+
+el('retry-connect-btn').addEventListener('click', () => { void desktop.refresh() })
+el('transcription-link').addEventListener('click', () => { void desktop.openWeb('setup/settings') })
+el('outbox-folder-btn').addEventListener('click', () => { void desktop.openRecordingsFolder() })
+el('library-btn').addEventListener('click', () => { void desktop.openWeb('', { view: 'library' }) })
+
+el('mark-btn').addEventListener('click', markMoment)
+el('marker-input').addEventListener('keydown', event => {
+  if (event.key === 'Enter') markMoment()
+})
+el('stop-btn').addEventListener('click', () => { void stopRecording(false) })
+el('discard-btn').addEventListener('click', () => {
+  el('discard-confirm').hidden = false
+  scheduleResize()
+})
+el('discard-no').addEventListener('click', () => {
+  el('discard-confirm').hidden = true
+  scheduleResize()
+})
+el('discard-yes').addEventListener('click', () => { void stopRecording(true) })
+
+desktop.onState(next => {
+  const autoPrompt = !pickingScreen && next.screenRequested && next.phase === 'idle'
+  render(next)
+  if (autoPrompt) void openScreenPicker()
+})
+desktop.onShortcut(action => {
+  if (action === 'mark') markMoment()
+  if (action === 'stop') void stopRecording(false)
+})
+
+void desktop.getState().then(render)

@@ -36,7 +36,9 @@ async function readConfig() {
     throw new PublicError('Use a private ~/.config/repro directory with permissions 0700. ' + setup)
   }
   const path = join(directory, 'connection.json')
-  const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  const entry = await lstat(path)
+  if (entry.isSymbolicLink()) throw new PublicError('Refusing a symlinked connection.json. ' + setup)
+  const file = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
   try {
     const info = await file.stat()
     if (!info.isFile() || info.nlink !== 1 || info.size > 8192 || (process.getuid && (info.uid !== process.getuid() || (info.mode & 0o777) !== 0o600))) {

@@ -1,4 +1,3 @@
-import { execFile } from 'node:child_process'
 import { createHash, createPrivateKey, randomBytes, randomUUID, X509Certificate } from 'node:crypto'
 import { lstat, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { createServer, type Server } from 'node:https'
@@ -6,11 +5,11 @@ import { isIPv4 } from 'node:net'
 import { networkInterfaces } from 'node:os'
 import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { promisify } from 'node:util'
 import express, { type ErrorRequestHandler, type Express, type Request, type Response } from 'express'
 import { z } from 'zod'
 import { CHUNK_SIZE, MAX_BYTES, type Device } from '../shared/types.ts'
 import type { Agents } from './agents.ts'
+import { execCommand } from './exec.ts'
 import { findExecutable } from './media.ts'
 import type { Recordings } from './recordings.ts'
 import { identifier, metadataSchema, nameSchema, now, RequestError, type Store } from './store.ts'
@@ -90,10 +89,16 @@ async function certificate(root: string, ip: string) {
       '[dn]', 'CN=Repro Capture', '[server]', 'basicConstraints=critical,CA:FALSE',
       'keyUsage=critical,digitalSignature,keyEncipherment', 'extendedKeyUsage=serverAuth', 'subjectAltName=IP:' + ip,
     ].join('\n') + '\n', { mode: 0o600 })
-    await promisify(execFile)(openssl, [
+    const sslEnv: NodeJS.ProcessEnv = { PATH: process.env.PATH }
+    if (process.platform === 'win32') {
+      for (const name of ['SystemRoot', 'WINDIR', 'TEMP', 'TMP']) {
+        if (process.env[name]) sslEnv[name] = process.env[name]
+      }
+    }
+    await execCommand(openssl, [
       'req', '-new', '-x509', '-nodes', '-newkey', 'rsa:2048', '-sha256', '-days', '365',
       '-config', 'request.cnf', '-out', 'leaf.pem', '-keyout', 'key.pem',
-    ], { cwd: dir, timeout: 15_000, env: { PATH: process.env.PATH } })
+    ], { cwd: dir, timeout: 15_000, env: sslEnv })
     const pem = Buffer.concat([await readFile(join(dir, 'leaf.pem')), await readFile(join(dir, 'key.pem'))])
     await writeFile(join(dir, 'bundle.pem'), pem, { mode: 0o600 })
     await rename(join(dir, 'bundle.pem'), path)

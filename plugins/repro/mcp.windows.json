@@ -1,0 +1,10 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/mcp.schema.json",
+  "mcpServers": {
+    "repro": {
+      "type": "stdio",
+      "command": "cmd",
+      "args": ["/d", "/s", "/c", "${PLUGIN_ROOT}\\scripts\\start-windows.cmd"]
+    }
+  }
+}

@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { once } from 'node:events'
-import { copyFile, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, realpath, rm } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { runLocalAgent } from '../scripts/agent.ts'
 import { findExecutable } from '../server/media.ts'
+import { winBaseEnv, writeNodeStub } from './helpers.ts'
 
 const codex = findExecutable('codex')
 
@@ -20,8 +21,9 @@ test('Codex CLI accepts the production flags, stdin prompt and image attachments
   const home = join(root, 'home'), repo = join(root, 'repo')
   const config = join(home, '.codex')
   await mkdir(config, { recursive: true, mode: 0o700 })
-  const env = { PATH: process.env.PATH, HOME: home, CODEX_HOME: config, XDG_CONFIG_HOME: join(home, '.config'),
-    XDG_DATA_HOME: join(home, 'data'), TMPDIR: root, NO_PROXY: '127.0.0.1,localhost' }
+  const env = { PATH: process.env.PATH, HOME: home, USERPROFILE: home, CODEX_HOME: config, XDG_CONFIG_HOME: join(home, '.config'),
+    XDG_DATA_HOME: join(home, 'data'), LOCALAPPDATA: join(home, 'data'), APPDATA: join(home, 'data'),
+    TMPDIR: root, NO_PROXY: '127.0.0.1,localhost', ...winBaseEnv() }
   execFileSync('git', ['init', '--quiet', '--template=', repo], {env})
   const requests: string[] = []
   const server = createServer(async (req, res) => {
@@ -60,23 +62,23 @@ test('Codex CLI accepts the production flags, stdin prompt and image attachments
   assert.ok(address && typeof address !== 'string')
   const endpoint = 'http://127.0.0.1:' + address.port + '/v1'
   // Insert test-only provider overrides while preserving every production argument.
-  const wrapper = join(root,'offline-cli')
   const extra = [
     '-c','model_provider="fixture"',
     '-c','model_providers.fixture={name="Repro fixture", base_url="' + endpoint + '", wire_api="responses", request_max_retries=0, stream_max_retries=0}',
     '-c','analytics.enabled=false','-c','check_for_update_on_startup=false',
   ]
-  await writeFile(wrapper, [
-    '#!/usr/bin/env node',
+  const wrapper = writeNodeStub(root, 'offline-cli', [
     'const {spawnSync}=require("node:child_process")',
     'const argv=process.argv.slice(2)',
     'const options=' + JSON.stringify(extra),
     'const env=' + JSON.stringify(env),
     'if(argv.shift()!=="exec") process.exit(23)',
-    'const result=spawnSync(' + JSON.stringify(codex) + ',["exec",...options,...argv], {env,stdio:["inherit","inherit","pipe"],timeout:18000})',
+    'const target=' + JSON.stringify(codex!),
+    'const isBatch=process.platform==="win32"&&/\\.(cmd|bat)$/i.test(target)',
+    'const result=isBatch?spawnSync("cmd.exe",["/d","/s","/c",target, "exec",...options,...argv],{env,stdio:["inherit","inherit","pipe"],timeout:18000,windowsHide:true}):spawnSync(target,["exec",...options,...argv],{env,stdio:["inherit","inherit","pipe"],timeout:18000})',
     'if(result.status!==0)require("node:fs").writeFileSync(' + JSON.stringify(join(root,'error.txt')) + ',result.stderr || "CLI failed")',
     'process.exit(result.status ?? 1)',
-  ].join('\n'), {mode:0o700})
+  ].join('\n'))
   const video = join(root, 'example.mp4')
   await copyFile('public/example.mp4', video)
   const time = new Date().toISOString()

@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { existsSync } from 'node:fs'
-import { mkdtemp, readFile, rm, stat } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { get } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -12,6 +12,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import { createApp } from '../server/app.ts'
 import { CHUNK_SIZE, MAX_BYTES, MAX_DURATION_MS, MAX_MARKERS, type Recording, type Workspace } from '../shared/types.ts'
+import { assertPrivateMode } from './helpers.ts'
 
 const metadata = {
   title: 'Stale cart count',
@@ -153,7 +154,7 @@ test('owner routes reject foreign origins, invalid hosts, unmarked writes and be
   await request('/api/workspace', { headers: { Authorization: 'Bearer ' + key } }, 403)
   const view = await read()
   assert.deepEqual(view.projects, ['General'])
-  assert.equal(view.folderPicker, process.platform === 'darwin')
+  assert.equal(view.folderPicker, process.platform === 'darwin' || process.platform === 'win32')
   assert.equal(view.connections[0].id, connection.id)
   assert.ok(!JSON.stringify(view).includes(key))
   await write('connections/' + connection.id, undefined, 204, 'DELETE')
@@ -292,7 +293,7 @@ test('settings, preferences, and recording handoff persist privately without lea
   assert.ok(!JSON.stringify(settingsRes).includes(apiKey))
 
   const settingsFile = join(dataDir, 'settings.json')
-  assert.equal((await stat(settingsFile)).mode & 0o777, 0o600)
+  await assertPrivateMode(settingsFile, 0o600)
   assert.match(await readFile(settingsFile, 'utf8'), new RegExp(apiKey))
 
   const ws = await read()

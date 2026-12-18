@@ -6,7 +6,7 @@ const root = resolve(import.meta.dirname, '..')
 const source = name => join(root, name)
 const read = name => readFile(source(name), 'utf8')
 
-async function notices(licenses, inputs, mac) {
+async function notices(licenses, inputs, mac, nodeLicense) {
   const modules = new Set(['react', 'react-dom', 'scheduler', 'lucide-react', '@fontsource-variable/geist',
     '@fontsource-variable/geist-mono', 'qrcode.react', 'idb'])
   for (const filename of inputs) {
@@ -17,6 +17,7 @@ async function notices(licenses, inputs, mac) {
   const mit = await read('LICENSE')
   await writeFile(join(licenses, 'Repro.txt'), mit)
   if (mac) await cp(resolve(dirname(process.execPath), '../LICENSE'), join(licenses, 'Node.txt'))
+  else if (nodeLicense) await cp(nodeLicense, join(licenses, 'Node.txt'))
   const credits = []
   for (const dependency of [...modules].sort()) {
     const dir = join('node_modules', dependency)
@@ -41,7 +42,7 @@ async function notices(licenses, inputs, mac) {
   await writeFile(join(licenses, 'Packages.txt'), credits.join('\n\n'))
 }
 
-async function copyRuntime(workspace, mac) {
+async function copyRuntime(workspace, mac, win) {
   // Only package named files and assets referenced by the built client. Ignore local state and stale builds.
   const files = [
     'dist/index.html', 'dist/example.jpg', 'dist/example.mp4', 'dist/icon-192.png', 'dist/icon-512.png',
@@ -52,6 +53,7 @@ async function copyRuntime(workspace, mac) {
     'plugins/repro/skills/review-feedback/SKILL.md', 'plugins/repro/skills/setup/SKILL.md',
   ]
   if (mac) files.push('scripts/setup-android-usb.mjs', 'plugins/repro/scripts/start-macos.sh')
+  if (win) files.push('scripts/setup-android-usb.mjs', 'plugins/repro/scripts/start-windows.cmd')
   const html = await read('dist/index.html')
   for (const [, file] of html.matchAll(/(?:src|href)="\/assets\/([\w-]+\.(?:js|css))"/g)) {
     files.push('dist/assets/' + file)
@@ -61,17 +63,22 @@ async function copyRuntime(workspace, mac) {
     }
   }
   if (!files.some(file => file.endsWith('.js'))) throw new Error('Build the web client with npm run build first.')
-  // The host launching an installed Mac plugin may have no Node in its login PATH.
+  // A host launching an installed desktop plugin may lack Node in its login PATH.
   files.push('plugins/repro/mcp.json')
   for (const file of new Set(files)) {
-    const path = source(mac && file === 'plugins/repro/mcp.json' ? 'plugins/repro/mcp.macos.json' : file)
+    const manifest = mac && file === 'plugins/repro/mcp.json'
+      ? 'plugins/repro/mcp.macos.json'
+      : win && file === 'plugins/repro/mcp.json'
+        ? 'plugins/repro/mcp.windows.json'
+        : file
+    const path = source(manifest)
     if (!(await lstat(path)).isFile() || await realpath(path) !== path) throw new Error(`Invalid package file: ${file}`)
     await cp(path, join(workspace, file))
   }
 }
 
-export async function bundleWorkspace(workspace, licenses, { mac = false } = {}) {
-  await copyRuntime(workspace, mac)
+export async function bundleWorkspace(workspace, licenses, { mac = false, win = false, nodeLicense = undefined } = {}) {
+  await copyRuntime(workspace, mac, win)
   const bundled = await build({
     absWorkingDir: root,
     entryPoints: { 'server/index': 'server/index.ts', 'scripts/install-plugin': 'scripts/install-plugin.mjs' },
@@ -81,5 +88,5 @@ export async function bundleWorkspace(workspace, licenses, { mac = false } = {})
     define: { 'import.meta.main': 'false' },
     banner: { js: "import { createRequire as __reproRequire } from 'node:module'; const require = __reproRequire(import.meta.url);" },
   })
-  await notices(licenses, Object.keys(bundled.metafile.inputs), mac)
+  await notices(licenses, Object.keys(bundled.metafile.inputs), mac, nodeLicense)
 }

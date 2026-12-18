@@ -1,0 +1,41 @@
+appId: dev.repro.windows
+productName: Repro
+copyright: Copyright © 2026 Design X Develop LLC
+asar: true
+directories:
+  output: ../artifacts/windows
+  buildResources: build
+files:
+  - dist/**/*
+  - package.json
+extraResources:
+  - from: ../artifacts/win-staging/workspace
+    to: workspace
+  - from: ../artifacts/win-staging/helpers
+    to: helpers
+  - from: ../artifacts/win-staging/Licenses
+    to: Licenses
+protocols:
+  - name: Repro
+    schemes:
+      - repro
+win:
+  icon: build/icon.png
+  signAndEditExecutable: true
+  target:
+    - target: nsis
+      arch:
+        - x64
+    - target: zip
+      arch:
+        - x64
+  artifactName: Repro-${version}-Windows-${arch}.${ext}
+nsis:
+  artifactName: Repro-Setup-${version}-${arch}.${ext}
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: false
+  createStartMenuShortcut: true
+  shortcutName: Repro
+  deleteAppDataOnUninstall: false

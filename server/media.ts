@@ -1,27 +1,56 @@
-import { execFile } from 'node:child_process'
-import { accessSync, constants, statSync } from 'node:fs'
 import { chmod, lstat, mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises'
-import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
-import { promisify } from 'node:util'
+import { dirname, join, resolve } from 'node:path'
 import { MAX_BYTES, MAX_DURATION_MS, type Recording } from '../shared/types.ts'
+import { execCommand, findExecutable } from './exec.ts'
 
-const run = promisify(execFile)
+export { findExecutable }
+
 const maxPixels = 16_777_216
 const maxVideoBytes = 2 * MAX_BYTES
 const invalidVideo = 'Use a playable WebM, MP4 or MOV file with a video track.'
+const encoderCache = new Map<string, Set<string>>()
 
-export function findExecutable(name: string): string | undefined {
-  const paths = isAbsolute(name)
-    ? [name]
-    : (process.env.PATH ?? '').split(delimiter).filter(isAbsolute).map(dir => join(dir, name))
-  return paths.find(path => {
-    try {
-      accessSync(path, constants.X_OK)
-      return statSync(path).isFile()
-    } catch {
-      return false
+function mediaEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { PATH: process.env.PATH ?? process.env.Path ?? '' }
+  if (process.platform === 'win32') {
+    for (const key of ['SystemRoot', 'WINDIR', 'TEMP', 'TMP', 'PATHEXT', 'ComSpec']) {
+      if (process.env[key]) env[key] = process.env[key]
     }
-  })
+  }
+  return env
+}
+
+export async function h264EncodeArgs(binary?: string, { fast = false } = {}): Promise<string[]> {
+  const tool = binary ?? findExecutable('ffmpeg')
+  let encoders = tool ? encoderCache.get(tool) : undefined
+  if (tool && !encoders) {
+    try {
+      const { stdout } = await execCommand(tool, ['-hide_banner', '-encoders'], {
+        encoding: 'utf8', timeout: 10_000, env: mediaEnv(),
+      })
+      const detected = new Set<string>()
+      for (const line of String(stdout).split(/\r?\n/)) {
+        const match = line.match(/^\s*[V.][F.]{5}\s+(\S+)/)
+        if (match) detected.add(match[1])
+      }
+      if (detected.size) {
+        encoderCache.set(tool, detected)
+        encoders = detected
+      }
+    } catch {
+      encoders = undefined
+    }
+  }
+  if (!encoders || encoders.has('libx264')) {
+    return ['-c:v', 'libx264', '-threads:v', fast ? '1' : '3', '-preset', fast ? 'ultrafast' : 'veryfast', ...(!fast ? ['-crf', '19'] : [])]
+  }
+  if (encoders.has('libopenh264')) {
+    return ['-c:v', 'libopenh264', '-threads:v', fast ? '1' : '3', '-b:v', '4M']
+  }
+  if (encoders.has('h264_mf')) {
+    return ['-c:v', 'h264_mf', '-b:v', '4M']
+  }
+  return ['-c:v', 'libx264', '-threads:v', fast ? '1' : '3', '-preset', fast ? 'ultrafast' : 'veryfast', ...(!fast ? ['-crf', '19'] : [])]
 }
 
 export function mediaAvailable(): boolean {
@@ -49,12 +78,16 @@ async function mediaProcess(
     ? ['-nostdin', '-xerror', '-filter_threads', '2', '-abort_on', 'empty_output+empty_output_stream']
     : []
   try {
-    return await run(binary, ['-hide_banner', '-v', 'error', ...options, ...inputLimits, ...args], {
+    const result = await execCommand(binary, ['-hide_banner', '-v', 'error', ...options, ...inputLimits, ...args], {
       signal, timeout, killSignal: 'SIGKILL', encoding: 'buffer',
       maxBuffer: 8 * 1024 * 1024,
       // Do not inherit FFREPORT, which would copy private metadata into a log.
-      env: { PATH: process.env.PATH },
+      env: mediaEnv(),
     })
+    return {
+      stdout: Buffer.isBuffer(result.stdout) ? result.stdout : Buffer.from(result.stdout),
+      stderr: Buffer.isBuffer(result.stderr) ? result.stderr : Buffer.from(result.stderr),
+    }
   } catch (error) {
     signal?.throwIfAborted()
     // Never forward raw decoder errors, which can include paths and uploaded data.
@@ -148,12 +181,13 @@ export async function prepareVideo(
   // Normalize rotation and non-web pixel formats while keeping compatible tracks lossless.
   // The self-contained Apple silicon build uses the system encoder. Source and
   // standalone web installs continue to use the system FFmpeg with libx264.
+  const ffmpegPath = findExecutable('ffmpeg')
   const nativeEncoder = process.platform === 'darwin'
     && process.execPath.endsWith('/Contents/Helpers/node')
-    && findExecutable('ffmpeg') === join(dirname(process.execPath), 'ffmpeg')
+    && ffmpegPath === join(dirname(process.execPath), 'ffmpeg')
   const encode = nativeEncoder
     ? ['-c:v', 'h264_videotoolbox', '-allow_sw', '1', '-q:v', '72', '-profile:v', 'high']
-    : ['-c:v', 'libx264', '-threads:v', '3', '-preset', 'veryfast', '-crf', '19']
+    : await h264EncodeArgs(ffmpegPath)
   const copyVideo = video.codec_name === 'h264' && video.pix_fmt === 'yuv420p'
     && ['Baseline', 'Constrained Baseline', 'Main', 'High'].includes(video.profile ?? '')
     && !video.side_data_list?.some(item => item.rotation)
@@ -180,7 +214,7 @@ export async function prepareVideo(
     if ((await lstat(output)).size >= maxVideoBytes) throw new Error('The converted recording is too large.')
     const result = await inspect(output, signal)
     if (result.durationMs < 1) throw new Error(invalidVideo)
-    await chmod(output, 0o600)
+    if (process.platform !== 'win32') await chmod(output, 0o600)
     await writeFile(poster, await jpeg(output, 0, 800, signal), { mode: 0o600 })
     signal?.throwIfAborted()
     await rename(poster, join(directory, 'poster.jpg'))

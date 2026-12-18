@@ -1,9 +1,9 @@
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { constants } from 'node:fs'
+import { constants, accessSync, statSync } from 'node:fs'
 import { link, lstat, mkdir, open, realpath, rename, unlink, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { delimiter, isAbsolute, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline/promises'
 import { Writable } from 'node:stream'
 import { promisify } from 'node:util'
@@ -18,7 +18,10 @@ const plugin = 'repro@repro-local'
 const defaultUrl = 'http://127.0.0.1:4319/mcp'
 const keyPattern = /^rp_[a-zA-Z0-9_-]{43}$/
 const macNode = resolve(root, '../../Helpers/node')
-const bundled = process.platform === 'darwin' && process.execPath === macNode && isMacNode(macNode)
+const winNode = resolve(root, '../helpers/node.exe')
+const bundledMac = process.platform === 'darwin' && process.execPath === macNode && isMacNode(macNode)
+const bundledWin = process.platform === 'win32' && process.execPath.toLowerCase() === winNode.toLowerCase() && isWinNode(winNode)
+const bundled = bundledMac || bundledWin
 const help = `Usage: npm run plugin:install [-- --replace]
 
 Start Repro, then run this command in a terminal. Paste a connection key
@@ -37,6 +40,15 @@ class DifferentEndpoint extends SetupError {}
 function isMacNode(value) {
   return typeof value === 'string' && /^\/[^\r\n\0]+\.app\/Contents\/Helpers\/node$/.test(value)
     && resolve(value) === value
+}
+
+function isWinNode(value) {
+  return typeof value === 'string' && /^[A-Za-z]:\\[^\r\n\0"]+[\\/]resources[\\/]helpers[\\/]node\.exe$/i.test(value)
+    && resolve(value).toLowerCase() === value.toLowerCase()
+}
+
+function samePath(a, b) {
+  return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b
 }
 
 function endpoint(value) {
@@ -76,14 +88,17 @@ async function savedConnection() {
     if (!folder.isDirectory() || !privateToUser(folder, 0o700)) {
       throw new SetupError('Use a private ~/.config/repro directory owned by your user (mode 0700).')
     }
-    const handle = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+    const entry = await lstat(file)
+    if (entry.isSymbolicLink()) throw new Error()
+    const handle = await open(file, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
     try {
       const stat = await handle.stat()
       if (!stat.isFile() || !privateToUser(stat, 0o600) || stat.nlink !== 1 || stat.size > 8192) throw new Error()
       const saved = JSON.parse(await handle.readFile('utf8'))
-      if (Object.keys(saved).length !== (isMacNode(saved.macNode) ? 3 : 2) || typeof saved.url !== 'string'
+      const extraKeys = Number(isMacNode(saved.macNode)) + Number(isWinNode(saved.winNode))
+      if (Object.keys(saved).length !== 2 + extraKeys || typeof saved.url !== 'string'
         || typeof saved.token !== 'string' || !keyPattern.test(saved.token)) throw new Error()
-      return { url: endpoint(saved.url), token: saved.token, macNode: saved.macNode }
+      return { url: endpoint(saved.url), token: saved.token, macNode: saved.macNode, winNode: saved.winNode }
     } finally {
       await handle.close()
     }
@@ -97,10 +112,10 @@ async function savedConnection() {
 async function save(connection, previous) {
   await mkdir(directory, { recursive: true, mode: 0o700 })
   const current = await savedConnection()
-  if (current?.url !== previous?.url || current?.token !== previous?.token || current?.macNode !== previous?.macNode) {
+  if (current?.url !== previous?.url || current?.token !== previous?.token || current?.macNode !== previous?.macNode || current?.winNode !== previous?.winNode) {
     throw new SetupError('The connection changed during setup. Run the installer again.')
   }
-  if (previous?.url === connection.url && previous.token === connection.token && previous.macNode === connection.macNode) return
+  if (previous?.url === connection.url && previous.token === connection.token && previous.macNode === connection.macNode && previous.winNode === connection.winNode) return
   const temporary = join(directory, `.${randomUUID()}.tmp`)
   try {
     await writeFile(temporary, JSON.stringify(connection) + '\n', { flag: 'wx', mode: 0o600 })
@@ -134,13 +149,53 @@ async function verify({ url, token }) {
   }
 }
 
+function findCodex(pathValue) {
+  const winExts = ['.exe', '.cmd', '.bat', '.com']
+  const dirs = (pathValue ?? '').split(delimiter).filter(isAbsolute)
+  const candidates = process.platform === 'win32'
+    ? dirs.flatMap(dir => winExts.map(ext => join(dir, 'codex' + ext)))
+    : dirs.map(dir => join(dir, 'codex'))
+  return candidates.find(candidate => {
+    try {
+      if (process.platform !== 'win32') accessSync(candidate, constants.X_OK)
+      return statSync(candidate).isFile()
+    } catch {
+      return false
+    }
+  })
+}
+
 async function codex(...args) {
   const env = {}
-  for (const name of ['PATH', 'HOME', 'USER', 'LANG', 'CODEX_HOME', 'TMPDIR', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME']) {
+  const names = [
+    'PATH', 'HOME', 'USER', 'LANG', 'CODEX_HOME', 'TMPDIR', 'TEMP', 'TMP',
+    'XDG_CONFIG_HOME', 'XDG_DATA_HOME',
+    'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'SystemRoot', 'ComSpec', 'PATHEXT', 'WINDIR',
+  ]
+  for (const name of names) {
     if (process.env[name]) env[name] = process.env[name]
   }
+  if (process.platform === 'win32' && !env.USERPROFILE) env.USERPROFILE = homedir()
+  const binary = findCodex(env.PATH ?? process.env.Path)
+  if (!binary) throw new SetupError('Install the Codex CLI and make sure codex is on PATH.')
   try {
-    const result = await promisify(execFile)('codex', ['plugin', ...args, '--json'], { cwd: root, env, timeout: 60_000 })
+    let result
+    if (process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(binary)) {
+      const quote = value => {
+        if (/[\r\n\0]/.test(value)) throw new Error('Invalid argument')
+        return !value.length || /[\s"&|<>^()%!;=,]/.test(value)
+          ? '"' + value.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1') + '"'
+          : value
+      }
+      const line = [binary, 'plugin', ...args, '--json'].map(quote).join(' ')
+      result = await promisify(execFile)(env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', '"' + line + '"'], {
+        cwd: root, env, timeout: 60_000, windowsHide: true, windowsVerbatimArguments: true,
+      })
+    } else {
+      result = await promisify(execFile)(binary, ['plugin', ...args, '--json'], {
+        cwd: root, env, timeout: 60_000, windowsHide: true,
+      })
+    }
     return JSON.parse(result.stdout)
   } catch (error) {
     if (error.code === 'ENOENT') throw new SetupError('Install the Codex CLI and make sure codex is on PATH.')
@@ -151,10 +206,17 @@ async function codex(...args) {
 async function install() {
   const { marketplaces } = await codex('marketplace', 'list')
   if (!Array.isArray(marketplaces)) throw new SetupError('Unexpected Codex marketplace list. Update the Codex CLI.')
-  const sameRoot = async path => typeof path === 'string' && await realpath(path).catch(() => null) === root
-  // A Mac app may take over from another copy of Repro.app, e.g. one opened from
-  // Downloads before moving it to Applications. Any other source stays untouched.
-  const otherApp = path => bundled && typeof path === 'string' && /^\/.+\.app\/Contents\/Resources\/Workspace$/.test(path)
+  const sameRoot = async path => {
+    if (typeof path !== 'string') return false
+    const real = await realpath(path).catch(() => null)
+    return typeof real === 'string' && samePath(real, root)
+  }
+  // A desktop app may take over from another copy of Repro.app or a previous Windows install.
+  // Any other source stays untouched.
+  const otherApp = path => typeof path === 'string' && (
+    (bundledMac && /^\/.+\.app\/Contents\/Resources\/Workspace$/.test(path))
+    || (bundledWin && /[\\/]resources[\\/]workspace$/i.test(path))
+  )
   for (const entry of marketplaces.filter(entry => entry.name === marketplace)) {
     const source = entry.marketplaceSource
     if (!await sameRoot(entry.root) || (source && (source.sourceType !== 'local' || !await sameRoot(source.source)))) {
@@ -193,7 +255,7 @@ async function main(args) {
   }
   const token = supplied || (!replace && saved?.token) || await promptKey(url)
   if (!keyPattern.test(token)) throw new SetupError('Paste a valid Repro connection key.')
-  const connection = { url, token, ...(bundled && { macNode }) }
+  const connection = { url, token, ...(bundledMac && { macNode }), ...(bundledWin && { winNode }) }
   await verify(connection)
   await install()
   await save(connection, saved)

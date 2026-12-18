@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { chmod, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { chmod, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import { createServer, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -15,7 +15,9 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js'
 import { createApp } from '../server/app.ts'
 import { createMcpServer } from '../server/mcp.ts'
+import { h264EncodeArgs } from '../server/media.ts'
 import { Store } from '../server/store.ts'
+import { assertPrivateMode, trySymlinkFile, winBaseEnv } from './helpers.ts'
 
 const root = fileURLToPath(new URL('../plugins/repro/', import.meta.url))
 const inbox = 'ui://repro/inbox.html'
@@ -55,7 +57,7 @@ async function plugin(t: TestContext, home: string, env: Record<string, string> 
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: [...(preload ? ['--import', preload] : []), ...config.args.map((arg: string) => arg.replaceAll('${PLUGIN_ROOT}', cache))],
-    cwd: home, env: { HOME: home, TMPDIR: home, ...env }, stderr: 'pipe',
+    cwd: home, env: { HOME: home, USERPROFILE: home, TMPDIR: home, ...winBaseEnv(), ...env }, stderr: 'pipe',
   })
   const client = new Client({ name: 'repro-plugin-test', version: '1' })
   let stderr = ''
@@ -92,7 +94,7 @@ test('installed plugin exposes the Repro app, scoped tools and private local MP4
   await mkdir(store.directory(id))
   await promisify(execFile)('ffmpeg', [
     '-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=160x120:rate=6:duration=1',
-    '-f', 'lavfi', '-i', 'sine=frequency=900:duration=1', '-c:v', 'libx264', '-threads:v', '1', '-c:a', 'aac',
+    '-f', 'lavfi', '-i', 'sine=frequency=900:duration=1', ...(await h264EncodeArgs(undefined, { fast: true })), '-pix_fmt', 'yuv420p', '-c:a', 'aac',
     store.video(id),
   ], { timeout: 15_000 })
   store.create({
@@ -128,10 +130,10 @@ test('installed plugin exposes the Repro app, scoped tools and private local MP4
   assert.ok(!JSON.stringify(response).includes(token))
   assert.equal(response.structuredContent?.bytes, expected.length)
   const path = response.structuredContent?.path
-  assert.ok(typeof path === 'string' && path.startsWith(home + '/repro-video-'))
+  assert.ok(typeof path === 'string' && path.startsWith(join(home, 'repro-video-')))
   assert.deepEqual(await readFile(path), expected)
-  assert.equal((await stat(path)).mode & 0o777, 0o600)
-  assert.equal((await stat(dirname(path))).mode & 0o777, 0o700)
+  await assertPrivateMode(path, 0o600)
+  await assertPrivateMode(dirname(path), 0o700)
   assert.equal((await call('update_feedback', { id, status: 'in_progress', expectedStatus: 'queued' })).isError, undefined)
   assert.equal(store.require(id).status, 'in_progress')
   const second = await plugin(t, home, { REPRO_URL: url, REPRO_TOKEN: other.key })
@@ -161,14 +163,16 @@ test('connection is private, never mixed across sources, and can be fixed after 
   await mkdir(dirname(file), { recursive: true, mode: 0o700 })
   const saved = JSON.stringify({ url, token: key })
   await writeFile(file, saved, { mode: 0o600 })
-  await chmod(file, 0o644)
-  assert.match(JSON.stringify(await call('list_feedback')), /0600/)
-  await chmod(file, 0o600)
+  if (process.platform !== 'win32') {
+    await chmod(file, 0o644)
+    assert.match(JSON.stringify(await call('list_feedback')), /0600/)
+    await chmod(file, 0o600)
+  }
   await writeFile(join(home, 'secret'), saved, { mode: 0o600 })
-  await rm(file)
-  await symlink(join(home, 'secret'), file)
-  assert.equal((await call('list_feedback')).isError, true)
-  await rm(file)
+  if (await trySymlinkFile(join(home, 'secret'), (await rm(file), file))) {
+    assert.equal((await call('list_feedback')).isError, true)
+    await rm(file)
+  }
   for (const unsafe of ['http://example.com/mcp', url + '?leak=yes', url + '#foo', url.replace('127.', 'user@127.'), url + '/other']) {
     await writeFile(file, JSON.stringify({ url: unsafe, token: key }), { mode: 0o600 })
     assert.equal((await call('list_feedback')).isError, true)
@@ -342,8 +346,9 @@ test('Mac recorder targets the exact runtime bundle and refuses changed identity
   }
   await writeFile(plist, JSON.stringify(info))
   await rm(binary)
-  await symlink(plist, binary)
-  assert.equal((await call('start_screen_recording')).isError, true)
+  if (await trySymlinkFile(plist, binary)) {
+    assert.equal((await call('start_screen_recording')).isError, true)
+  }
   assert.equal((await calls()).length, 1)
 })
 

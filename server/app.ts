@@ -109,8 +109,8 @@ function openWorkspace(config: Config, release: () => void) {
   )
   const jobs = new Recordings(store, agents, settings, hosted)
   const devices = new Devices(store, jobs, agents, config.publicOrigin)
-  // Browsers never reveal a folder's real path, so the local server shows the macOS picker.
-  const canPickFolder = !config.publicOrigin && process.platform === 'darwin'
+  // Browsers never reveal a folder's real path, so the local server shows the native picker.
+  const canPickFolder = !config.publicOrigin && (process.platform === 'darwin' || process.platform === 'win32')
 
   protectOrigin(app, config)
   devices.mount(app)
@@ -163,7 +163,9 @@ function openWorkspace(config: Config, release: () => void) {
   app.post('/api/settings/whisper', async (_req, res) => {
     if (config.publicOrigin) throw new RequestError(403, 'Whisper setup is only available on a local Repro workspace.')
     if (!whisperCliAvailable()) {
-      throw new RequestError(400, 'Install the Whisper CLI first (brew install openai-whisper).')
+      throw new RequestError(400, process.platform === 'win32'
+        ? 'Install the Whisper CLI first (pip install openai-whisper).'
+        : 'Install the Whisper CLI first (brew install openai-whisper).')
     }
     try {
       await downloadWhisperModel()
@@ -205,14 +207,32 @@ function openWorkspace(config: Config, release: () => void) {
     if (picking) throw new RequestError(409, 'A folder picker is already open.')
     picking = true
     try {
-      res.json({ path: await new Promise<string | null>((done, fail) => execFile('/usr/bin/osascript', [
-        '-e', 'activate',
-        '-e', 'POSIX path of (choose folder with prompt "Choose a Git repository for Repro" default location (path to home folder))',
-      ], { timeout: 10 * 60_000, killSignal: 'SIGKILL' }, (error, stdout, stderr) => {
-        if (!error) done(stdout.trim().replace(/(.)\/$/, '$1'))
-        else if (/-128\)/.test(stderr)) done(null) // The user canceled.
-        else fail(new RequestError(500, 'Could not open the folder picker. Type the path instead.'))
-      })) })
+      res.json({ path: await new Promise<string | null>((done, fail) => {
+        if (process.platform === 'win32') {
+          const ps = [
+            'Add-Type -AssemblyName System.Windows.Forms',
+            "$d = New-Object System.Windows.Forms.FolderBrowserDialog",
+            "$d.Description = 'Choose a Git repository for Repro'",
+            '$d.UseDescriptionForTitle = $true',
+            'if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { [Console]::Out.Write($d.SelectedPath) }',
+          ].join('; ')
+          execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-STA', '-Command', ps], {
+            timeout: 10 * 60_000, killSignal: 'SIGKILL', windowsHide: true,
+          }, (error, stdout) => {
+            if (!error) done(stdout.trim() || null)
+            else fail(new RequestError(500, 'Could not open the folder picker. Type the path instead.'))
+          })
+          return
+        }
+        execFile('/usr/bin/osascript', [
+          '-e', 'activate',
+          '-e', 'POSIX path of (choose folder with prompt "Choose a Git repository for Repro" default location (path to home folder))',
+        ], { timeout: 10 * 60_000, killSignal: 'SIGKILL' }, (error, stdout, stderr) => {
+          if (!error) done(stdout.trim().replace(/(.)\/$/, '$1'))
+          else if (/-128\)/.test(stderr)) done(null) // The user canceled.
+          else fail(new RequestError(500, 'Could not open the folder picker. Type the path instead.'))
+        })
+      }) })
     } finally { picking = false }
   })
   app.post('/api/repositories', async (req, res) => {

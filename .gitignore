@@ -33,6 +33,10 @@ android/local.properties
 .idea/
 ios/build/
 macos/build/
+windows/node_modules/
+windows/dist/
+windows/build/
+windows/release/
 *.apk
 *.aab
 *.ipa

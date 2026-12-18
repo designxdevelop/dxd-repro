@@ -1,0 +1,157 @@
+name: Windows Build & Sign
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test-windows:
+    name: Core & Desktop Tests (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install Windows desktop dependencies
+        run: npm --prefix windows ci --no-audit --no-fund
+
+      - name: Expose Git OpenSSL & pinned LGPL FFmpeg
+        shell: pwsh
+        run: |
+          Add-Content -Path $env:GITHUB_PATH -Value "C:\Program Files\Git\usr\bin"
+          $ffUrl = "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-17-12-44/ffmpeg-n9.1-54-gc04ebf51dc-win64-lgpl-9.1.zip"
+          $expected = "db6c8dfb9bf65eb162e11645492031ac3554dbaac10c38ada1af25ab74ae7182"
+          $zip = "$env:RUNNER_TEMP\ffmpeg-lgpl.zip"
+          Invoke-WebRequest -Uri $ffUrl -OutFile $zip
+          $actual = (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+          if ($actual -ne $expected) { throw "FFmpeg checksum mismatch: $actual" }
+          New-Item -ItemType Directory -Force -Path "$env:RUNNER_TEMP\ffmpeg" | Out-Null
+          tar.exe -xf $zip -C "$env:RUNNER_TEMP\ffmpeg"
+          $bin = Get-ChildItem -Path "$env:RUNNER_TEMP\ffmpeg" -Recurse -Filter "ffmpeg.exe" | Select-Object -First 1 -ExpandProperty DirectoryName
+          Add-Content -Path $env:GITHUB_PATH -Value $bin
+          & "$bin\ffmpeg.exe" -encoders | Select-String "h264"
+
+      - name: Build & verify core suite
+        run: |
+          npm run build
+          npm test
+
+      - name: Typecheck, build & test Windows desktop app
+        run: |
+          npm --prefix windows run check
+          npm --prefix windows run build
+          npm --prefix windows test
+
+  package-windows:
+    name: Package & Sign Windows Installer
+    needs: test-windows
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Install dependencies
+        run: |
+          npm ci
+          npm --prefix windows ci --no-audit --no-fund
+
+      - name: Build web client & unpacked Windows app
+        run: |
+          npm run build
+          node scripts/build-windows.mjs --dir
+
+      - name: Smoke test packaged Windows bundle
+        run: node --test scripts/test-windows-bundle.mjs
+
+      - name: Azure Login (OIDC)
+        if: vars.AZURE_SIGNING_ENDPOINT != '' && github.event_name != 'pull_request'
+        uses: azure/login@v3
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Sign unpacked Windows executables
+        if: vars.AZURE_SIGNING_ENDPOINT != '' && github.event_name != 'pull_request'
+        uses: azure/artifact-signing-action@v2
+        with:
+          endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.AZURE_SIGNING_PROFILE }}
+          files-folder: ${{ github.workspace }}\artifacts\windows\win-unpacked
+          files-folder-filter: exe
+          files-folder-recurse: true
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      - name: Build NSIS installer & portable zip
+        run: node scripts/build-windows.mjs --prepackaged
+
+      - name: Sign NSIS installer
+        if: vars.AZURE_SIGNING_ENDPOINT != '' && github.event_name != 'pull_request'
+        uses: azure/artifact-signing-action@v2
+        with:
+          endpoint: ${{ vars.AZURE_SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.AZURE_SIGNING_ACCOUNT }}
+          certificate-profile-name: ${{ vars.AZURE_SIGNING_PROFILE }}
+          files-folder: ${{ github.workspace }}\artifacts\windows
+          files-folder-filter: exe
+          files-folder-recurse: false
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      - name: Verify Authenticode signatures & compute SHA-256
+        shell: pwsh
+        run: |
+          $signed = "${{ vars.AZURE_SIGNING_ENDPOINT != '' && github.event_name != 'pull_request' }}" -eq "true"
+          $installer = Get-ChildItem -Path "artifacts/windows" -Filter "Repro-Setup-*.exe" | Select-Object -First 1 -ExpandProperty FullName
+          $zip = Get-ChildItem -Path "artifacts/windows" -Filter "Repro-*-Windows-x64.zip" | Select-Object -First 1 -ExpandProperty FullName
+          if ($signed) {
+            foreach ($bin in @("artifacts/windows/win-unpacked/Repro.exe", $installer)) {
+              $sig = Get-AuthenticodeSignature $bin
+              if ($sig.Status -ne "Valid") { throw "Invalid signature on $bin : $($sig.StatusMessage)" }
+            }
+          }
+          $sums = @()
+          foreach ($f in @($installer, $zip)) {
+            $h = (Get-FileHash -Path $f -Algorithm SHA256).Hash.ToLowerInvariant()
+            $sums += "$h  $(Split-Path $f -Leaf)"
+          }
+          $sums | Out-File -FilePath "artifacts/windows/SHA256SUMS-windows.txt" -Encoding ascii
+          Get-Content "artifacts/windows/SHA256SUMS-windows.txt"
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: repro-windows-${{ vars.AZURE_SIGNING_ENDPOINT != '' && github.event_name != 'pull_request' && 'signed' || 'unsigned' }}
+          path: |
+            artifacts/windows/Repro-Setup-*.exe
+            artifacts/windows/Repro-*-Windows-x64.zip
+            artifacts/windows/SHA256SUMS-windows.txt

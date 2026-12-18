@@ -8,6 +8,7 @@ import { test, type TestContext } from 'node:test'
 import { promisify } from 'node:util'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
+import { assertPrivateMode, trySymlinkFile, winBaseEnv, writeNodeStub } from './helpers.ts'
 
 const root = resolve(import.meta.dirname, '..')
 const key = 'rp_' + 'A'.repeat(43)
@@ -27,13 +28,15 @@ async function fixture(t: TestContext) {
   // The SDK performs a real initialization and discovery against in-memory HTTP responses.
   await writeFile(fetchStub, `
     import { appendFileSync, readFileSync } from 'node:fs'
-    const mode = readFileSync(process.env.HOME + '/mode', 'utf8')
+    import { join } from 'node:path'
+    const homeDir = process.env.HOME || process.env.USERPROFILE
+    const mode = readFileSync(join(homeDir, 'mode'), 'utf8')
     globalThis.fetch = async (url, init) => {
       const header = new Headers(init.headers).get('authorization')
       if (!['Bearer ${key}', 'Bearer ${replacement}'].includes(header) || init.redirect !== 'error') throw Error('Unsafe fetch')
       if (init.method === 'GET') return new Response(null, { status: 405 })
       const { id, method, params } = JSON.parse(init.body)
-      appendFileSync(process.env.HOME + '/calls', method + ' ' + url + '\\n')
+      appendFileSync(join(homeDir, 'calls'), method + ' ' + url + '\\n')
       if (mode === 'unauthorized') return new Response(header, { status: 401 })
       if (method === 'notifications/initialized') return new Response(null, { status: 202 })
       const names = ['open_repro', 'list_feedback', 'get_feedback', 'update_feedback']
@@ -44,13 +47,14 @@ async function fixture(t: TestContext) {
     }
   `)
   // This is the only program on PATH. No real Codex configuration or credentials can be used.
-  await writeFile(join(home, 'codex'), `#!${process.execPath}
+  writeNodeStub(home, 'codex', `
     const fs = require('node:fs')
-    const home = process.env.HOME
-    const mode = fs.readFileSync(home + '/mode', 'utf8')
+    const { join } = require('node:path')
+    const home = process.env.HOME || process.env.USERPROFILE
+    const mode = fs.readFileSync(join(home, 'mode'), 'utf8')
     const args = process.argv.slice(2).join(' ')
-    fs.appendFileSync(home + '/calls', args + '\\n')
-    if (process.env.REPRO_TOKEN || process.env.REPRO_URL || process.env.CODEX_HOME !== home + '/codex-home') process.exit(9)
+    fs.appendFileSync(join(home, 'calls'), args + '\\n')
+    if (process.env.REPRO_TOKEN || process.env.REPRO_URL || process.env.CODEX_HOME !== join(home, 'codex-home')) process.exit(9)
     const root = process.cwd()
     const market = { name: 'repro-local', root, marketplaceSource: { sourceType: 'local', source: root } }
     if (mode === 'collision') market.marketplaceSource.source = home
@@ -62,13 +66,13 @@ async function fixture(t: TestContext) {
       if (mode === 'failure') { console.error('secret: ${replacement}'); process.exit(1) }
       console.log(JSON.stringify({ pluginId: 'repro@repro-local' }))
     } else process.exit(2)
-  `, { mode: 0o700 })
+  `)
 
   async function run(args: string[] = [], env: Record<string, string> = {}, source = { root, node: process.execPath }) {
     const result = await promisify(execFile)(source.node, ['--import', fetchStub, join(source.root, 'scripts/install-plugin.mjs'), ...args], {
       cwd: home,
       timeout: 12_000,
-      env: { HOME: home, CODEX_HOME: join(home, 'codex-home'), PATH: home, ...env },
+      env: { HOME: home, USERPROFILE: home, CODEX_HOME: join(home, 'codex-home'), PATH: home, ...winBaseEnv(), ...env },
     }).then(({ stdout, stderr }) => ({ code: 0, text: stdout + stderr }),
       error => ({ code: error.code, text: error.stdout + error.stderr }))
     const calls = (await readFile(log, 'utf8')).trim()
@@ -137,15 +141,15 @@ test('installer verifies MCP before registering the checkout, writes a private k
     `initialize ${url}`, `notifications/initialized ${url}`, `tools/list ${url}`,
     'plugin marketplace list --json', `plugin marketplace add ${root} --json`, 'plugin add repro@repro-local --json',
   ])
-  assert.equal((await stat(dir)).mode & 0o777, 0o700)
+  await assertPrivateMode(dir, 0o700)
   const initial = await stat(file)
-  assert.equal(initial.mode & 0o777, 0o600)
+  await assertPrivateMode(file, 0o600)
   assert.deepEqual(JSON.parse(await readFile(file, 'utf8')), { url, token: key })
   await mode('refresh')
   const refresh = await run()
   assert.equal(refresh.code, 0, refresh.text)
   assert.equal(refresh.calls, first.calls)
-  assert.equal((await stat(file)).ino, initial.ino)
+  if (process.platform !== 'win32') assert.equal((await stat(file)).ino, initial.ino)
   assert.deepEqual(await readdir(dir), ['connection.json'])
 })
 
@@ -228,12 +232,13 @@ test('help and unknown arguments do no work, and --replace cannot overwrite unre
   await mkdir(dir, { mode: 0o700, recursive: true })
   const target = join(home, 'other')
   await writeFile(target, JSON.stringify({ url, token: key }), { mode: 0o600 })
-  await symlink(target, file)
-  const refused = await run(['--replace'], { REPRO_TOKEN: replacement })
-  assert.equal(refused.code, 1)
-  assert.equal(refused.calls, '')
-  assert.equal(await realpath(file), target)
-  await rm(file)
+  if (await trySymlinkFile(target, file)) {
+    const refused = await run(['--replace'], { REPRO_TOKEN: replacement })
+    assert.equal(refused.code, 1)
+    assert.equal(refused.calls, '')
+    assert.equal(await realpath(file), target)
+    await rm(file)
+  }
   await writeFile(file, '{"database":true}', { mode: 0o600 })
   const unrelated = await run(['--replace'], { REPRO_TOKEN: replacement })
   assert.equal(unrelated.code, 1)

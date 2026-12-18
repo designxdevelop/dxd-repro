@@ -1,17 +1,17 @@
-import { execFile } from 'node:child_process'
 import { lstatSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { delimiter, isAbsolute, join, resolve } from 'node:path'
-import { promisify } from 'node:util'
 import type { Connection } from '../shared/types.ts'
 import { isLoopback } from './access.ts'
+import { execCommand } from './exec.ts'
 import { RequestError, type Store } from './store.ts'
 
 const root = resolve(import.meta.dirname, '..')
 const script = join(root, 'scripts', 'install-plugin.mjs')
-const run = promisify(execFile)
-const fallback = process.execPath === resolve(root, '../../Helpers/node')
-  ? 'Check the Codex CLI and retry from the Mac app you originally used to install Repro.'
+const bundledDesktop = (process.platform === 'darwin' && process.execPath === resolve(root, '../../Helpers/node'))
+  || (process.platform === 'win32' && process.execPath.toLowerCase() === resolve(root, '../helpers/node.exe').toLowerCase())
+const fallback = bundledDesktop
+  ? `Check the Codex CLI and retry from the ${process.platform === 'win32' ? 'Windows' : 'Mac'} app you originally used to install Repro.`
   : 'Run npm run plugin:install in your original Repro checkout to set up Codex manually.'
 
 // One local Codex profile is shared across projects and workspace instances.
@@ -37,9 +37,15 @@ function installerEnv(key: string, origin: string) {
     REPRO_URL: origin + '/mcp',
     REPRO_LOCAL_INSTALL: '1',
   }
-  for (const name of ['USER', 'LANG', 'CODEX_HOME', 'TMPDIR', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME']) {
+  const names = [
+    'USER', 'LANG', 'CODEX_HOME', 'TMPDIR', 'TEMP', 'TMP',
+    'XDG_CONFIG_HOME', 'XDG_DATA_HOME',
+    'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'SystemRoot', 'ComSpec', 'PATHEXT', 'WINDIR',
+  ]
+  for (const name of names) {
     if (process.env[name]) env[name] = process.env[name]
   }
+  if (process.platform === 'win32' && !env.USERPROFILE) env.USERPROFILE = homedir()
   return env
 }
 
@@ -72,7 +78,7 @@ export class PluginInstaller {
     try {
       // The installer verifies the new key through this server, then writes it privately.
       // Allow its MCP handshake and three bounded Codex commands to finish before our hard stop.
-      await run(process.execPath, confirmReplace ? [script, '--replace'] : [script], {
+      await execCommand(process.execPath, confirmReplace ? [script, '--replace'] : [script], {
         cwd: root, env: installerEnv(key, origin),
         timeout: 200_000, killSignal: 'SIGKILL', maxBuffer: 32 * 1024,
       })

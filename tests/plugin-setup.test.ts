@@ -1,18 +1,20 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { createApp } from '../server/app.ts'
 import { PluginInstaller, pluginSetup } from '../server/plugin.ts'
 import { RequestError, Store } from '../server/store.ts'
+import { assertPrivateMode, trySymlinkFile, winBaseEnv, writeNodeStub } from './helpers.ts'
 
 async function profile(t: TestContext) {
   const home = await realpath(await mkdtemp(join(tmpdir(), 'repro-plugin-setup-')))
   const env = {
-    HOME: home, CODEX_HOME: join(home, '.codex'), PATH: join(home, 'bin'), TMPDIR: home,
+    HOME: home, USERPROFILE: home, CODEX_HOME: join(home, '.codex'), PATH: join(home, 'bin'),
+    TMPDIR: home, TEMP: home, TMP: home, ...winBaseEnv(),
     XDG_CONFIG_HOME: join(home, '.config'), XDG_DATA_HOME: join(home, '.local'),
     REPRO_CODEX_BIN: 'codex', REPRO_WHISPER_MODEL: 'off', REPRO_PASSWORD: 'not-for-installer',
     REPRO_TOKEN: 'rp_' + 'A'.repeat(43), REPRO_URL: 'https://example.invalid/mcp',
@@ -31,10 +33,11 @@ async function profile(t: TestContext) {
   await mkdir(env.CODEX_HOME, { mode: 0o700 })
   await mkdir(env.PATH)
   // PATH contains only the command stub. Both the installer and its MCP handshake are real.
-  await writeFile(join(env.PATH, 'codex'), `#!${process.execPath}
+  writeNodeStub(env.PATH, 'codex', `
     const fs = require('node:fs')
-    const home = process.env.HOME
-    if (process.env.CODEX_HOME !== home + '/.codex' || process.env.REPRO_PASSWORD || process.env.REPRO_TOKEN || process.env.REPRO_URL) process.exit(1)
+    const { join } = require('node:path')
+    const home = process.env.HOME || process.env.USERPROFILE
+    if (process.env.CODEX_HOME !== join(home, '.codex') || process.env.REPRO_PASSWORD || process.env.REPRO_TOKEN || process.env.REPRO_URL) process.exit(1)
     const args = process.argv.slice(2).join(' ')
     if (args.includes('rp_')) process.exit(1)
     const root = process.cwd()
@@ -44,13 +47,13 @@ async function profile(t: TestContext) {
       'plugin add repro@repro-local --json': { pluginId: 'repro@repro-local' },
     }
     if (!commands[args]) process.exit(1)
-    fs.appendFileSync(home + '/calls', args + '\\n')
-    if (fs.existsSync(home + '/fail')) {
+    fs.appendFileSync(join(home, 'calls'), args + '\\n')
+    if (fs.existsSync(join(home, 'fail'))) {
       console.error('private child diagnostics')
       process.exit(1)
     }
     console.log(JSON.stringify(commands[args]))
-  `, { mode: 0o700 })
+  `)
   const dataDir = join(home, 'workspace')
   const store = new Store(dataDir)
   t.after(() => store.close())
@@ -94,7 +97,7 @@ test('one local install creates one scoped key and rejects concurrent and subseq
   const saved = JSON.parse(await readFile(file, 'utf8'))
   assert.equal(saved.url, origin + '/mcp')
   assert.equal(store.authenticate(saved.token), result.value.id)
-  assert.equal((await stat(file)).mode & 0o777, 0o600)
+  await assertPrivateMode(file, 0o600)
   assert.ok(!JSON.stringify(result.value).includes(saved.token))
   assert.equal(installer.state, 'configured')
   await assert.rejects(installer.install('General', origin), { status: 409 })
@@ -174,7 +177,7 @@ test('an owner can reconnect a revoked plugin key for a new project without expo
   assert.equal(store.authenticate(previous.token), undefined)
   assert.equal(store.connections().length, 1)
   assert.equal(saved.url, origin + '/mcp')
-  assert.equal((await stat(file)).mode & 0o777, 0o600)
+  await assertPrivateMode(file, 0o600)
   assert.equal((await readFile(calls, 'utf8')).trim().split('\n').length, 6)
   assert.ok(!body.includes(saved.token) && !body.includes(previous.token))
 })
@@ -217,12 +220,13 @@ test('hosted workspaces, unavailable CLIs, invalid origins and unknown projects 
 test('a dangling symlink or unrecognized file counts as configured and remains untouched', async t => {
   const { home, folder, file, store, installer, calls } = await profile(t)
   await mkdir(folder, { recursive: true, mode: 0o700 })
-  await symlink(join(home, 'missing'), file)
-  assert.equal(installer.state, 'configured')
-  assert.equal(pluginSetup(true, true), 'manual')
-  await assert.rejects(installer.install('General', 'http://localhost:4319'), { status: 409 })
-  await assert.rejects(installer.install('General', 'http://localhost:4319', true), { status: 502 })
-  await rm(file)
+  if (await trySymlinkFile(join(home, 'missing'), file)) {
+    assert.equal(installer.state, 'configured')
+    assert.equal(pluginSetup(true, true), 'manual')
+    await assert.rejects(installer.install('General', 'http://localhost:4319'), { status: 409 })
+    await assert.rejects(installer.install('General', 'http://localhost:4319', true), { status: 502 })
+    await rm(file)
+  }
   await writeFile(file, 'other config')
   assert.equal(installer.state, 'configured')
   await assert.rejects(installer.install('General', 'http://[::1]:4319'), { status: 409 })

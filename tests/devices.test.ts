@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { existsSync } from 'node:fs'
-import { mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, readdir, realpath, rm } from 'node:fs/promises'
 import { request as http } from 'node:http'
 import { request as https } from 'node:https'
 import { tmpdir } from 'node:os'
@@ -14,8 +14,10 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { connect } from 'node:tls'
 import { promisify } from 'node:util'
 import { createApp } from '../server/app.ts'
+import { h264EncodeArgs } from '../server/media.ts'
 import { Store } from '../server/store.ts'
 import { CHUNK_SIZE, MAX_BYTES, type Device, type Workspace } from '../shared/types.ts'
+import { assertPrivateMode, winBaseEnv, writeNodeStub } from './helpers.ts'
 
 const exec = promisify(execFile)
 const meta = { title: 'Cart 🛒', notes: 'After adding two items.', markers: [{ atMs: 230, text: 'Count' }] }
@@ -34,9 +36,9 @@ async function until(check: () => boolean | Promise<boolean>) {
 async function video(long = false) {
   const { stdout } = await exec('ffmpeg', [
     '-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=160x120:rate=' + (long ? '1/901' : '4'),
-    '-frames:v', '4', '-c:v', 'libx264', '-threads:v', '1', '-preset', 'ultrafast',
+    '-frames:v', '4', ...(await h264EncodeArgs(undefined, { fast: true })), '-pix_fmt', 'yuv420p',
     '-movflags', 'frag_keyframe+empty_moov', '-f', 'mp4', 'pipe:1',
-  ], { encoding: 'buffer', timeout: 12_000, env: { PATH: process.env.PATH } })
+  ], { encoding: 'buffer', timeout: 12_000, env: { PATH: process.env.PATH, ...winBaseEnv() } })
   return stdout
 }
 
@@ -83,11 +85,12 @@ async function workspace(t: TestContext, hosted = false) {
   const root = await mkdtemp(join(tmpdir(), 'repro-phone-'))
   const original = process.env
   // Never bind a physical interface, use an existing user profile, or run a real agent.
+  const stub = writeNodeStub(root, 'fake-codex', "require('node:fs').readFileSync(0); console.log('Reviewed synthetic clip')")
   process.env = {
-    PATH: original.PATH, HOME: root, NODE_TEST_CONTEXT: 'child-v8', REPRO_WHISPER_MODEL: 'off',
-    REPRO_DEVICE_HOST: '127.0.0.1', REPRO_DEVICE_PORT: '0', REPRO_CODEX_BIN: join(root, 'fake-codex'),
+    PATH: original.PATH, HOME: root, USERPROFILE: root, ...winBaseEnv(),
+    NODE_TEST_CONTEXT: 'child-v8', REPRO_WHISPER_MODEL: 'off',
+    REPRO_DEVICE_HOST: '127.0.0.1', REPRO_DEVICE_PORT: '0', REPRO_CODEX_BIN: stub,
   }
-  await writeFile(process.env.REPRO_CODEX_BIN!, '#!/bin/sh\ncat >/dev/null\necho "Reviewed synthetic clip"\n', { mode: 0o700 })
   const host = hosted ? 'repro.example.test' : undefined
   const password = hosted ? randomUUID() : undefined
   const config = { dataDir: root, publicOrigin: host ? 'https://' + host : undefined, password }
@@ -166,7 +169,7 @@ test('opt-in loopback TLS pins a stable leaf, redacts credentials, resumes after
   assert.equal(existsSync(cert), false)
   const { phone, token, code, route, device, pin } = await w.pair()
   assert.deepEqual(route, draft)
-  assert.equal((await stat(cert)).mode & 0o777, 0o600)
+  await assertPrivateMode(cert, 0o600)
   await send(phone, '/capture/pair', 401, { token: code, method: 'POST' })
   await send(phone, '/capture', 401, { token: code })
   await send(phone, '/capture', 401, { token: w.store.connect('MCP', 'General').key })
@@ -254,7 +257,9 @@ test('expired codes, invalid metadata, size violations and overlong videos canno
 test('Codex delivery pins its original repository and access mode, with a temporary stand-in agent', async t => {
   const w = await workspace(t)
   const repo = join(w.root, 'checkout')
-  await exec('git', ['init', '--quiet', repo], { env: { PATH: process.env.PATH, HOME: w.root, GIT_CONFIG_NOSYSTEM: '1' } })
+  await exec('git', ['init', '--quiet', repo], {
+    env: { PATH: process.env.PATH, HOME: w.root, USERPROFILE: w.root, ...winBaseEnv(), GIT_CONFIG_NOSYSTEM: '1' },
+  })
   const binding = w.store.linkRepo({ project: 'General', repo: await realpath(repo), apply: false })
   const { phone, token, route } = await w.pair({ ...intent, destination: 'codex', repositoryId: binding.id })
   assert.deepEqual(route, { ...draft, destination: 'codex' })

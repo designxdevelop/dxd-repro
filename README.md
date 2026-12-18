@@ -22,7 +22,8 @@ No repository is required to try the recorder. Open the included [12-second cart
 | Surface | How it works |
 | --- | --- |
 | [Mac menu bar](docs/mac.md) | Record a screen, app, window, or simulator while keeping the timer in the menu bar. |
-| [USB phone](docs/usb.md) | Capture a trusted iPhone, iPad, or Android screen by cable while narrating on your Mac mic—no phone app required. |
+| [Windows system tray](docs/windows.md) | Record a screen, window, system loopback audio, mic, or Android USB device from Windows 10/11. |
+| [USB phone](docs/usb.md) | Capture a trusted iPhone, iPad, or Android screen by cable while narrating on your mic—no phone app required. |
 | [Web recorder](http://127.0.0.1:4319/) | Use your browser’s sharing picker, pause, mark moments, or drag-and-drop an MP4, WebM, or MOV. |
 
 ## Agent handoffs
@@ -53,9 +54,9 @@ For offline speech recognition from the CLI instead of Settings, install [OpenAI
 
 ## Data and security
 
-The default is one local owner. On macOS the source server and app share `~/Library/Application Support/Repro/Workspace`. Other source servers use `.repro` in the current directory. Private credentials (`settings.json`, pairing certificates, keys) are stored at mode `0600`. Recordings are limited to **30 minutes or 1 GiB**.
+The default is one local owner. On macOS the source server and app share `~/Library/Application Support/Repro/Workspace`, and on Windows they share `%LOCALAPPDATA%\Repro\Workspace`. Other source servers use `.repro` in the current directory. Private credentials (`settings.json`, pairing certificates, keys) are stored at mode `0600` (OS user permissions on Windows). Recordings are limited to **30 minutes or 1 GiB**.
 
-Use [the environment template](.env.example) for optional env overrides. The menu bar app reads `~/Library/Application Support/Repro/.env`; the source server reads `.env` from the checkout root.
+Use [the environment template](.env.example) for optional env overrides. The desktop apps read `.env` in their local Repro data directory; the source server reads `.env` from the checkout root.
 
 ## Optional: Standalone mobile apps & remote hosting
 
