@@ -222,7 +222,7 @@ test('project-scoped SQLite keys restrict every MCP read and write, including mi
   const store = new Store(directory)
   t.after(async () => {
     store.close()
-    await rm(directory, { recursive: true, force: true })
+    await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
   })
   const { connection } = store.connect('Agent', 'Storefront')
   store.create(recording('other', { project: 'Docs' }))

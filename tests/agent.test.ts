@@ -1,24 +1,26 @@
 import assert from 'node:assert/strict'
-import { execFileSync } from 'node:child_process'
+import { execFile, execFileSync } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { copyFileSync } from 'node:fs'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unwatchFile, watchFile, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unwatchFile, watchFile, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test, type TestContext } from 'node:test'
+import { promisify } from 'node:util'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import { captureLocalDiff, endpoint, options, processNext, runLocalAgent, validateRepo } from '../scripts/agent.ts'
 import { createMcpServer, type McpBackend } from '../server/mcp.ts'
 import { Agents } from '../server/agents.ts'
+import { h264EncodeArgs } from '../server/media.ts'
 import { Recordings } from '../server/recordings.ts'
 import { Store } from '../server/store.ts'
 import type { Feedback } from '../shared/types.ts'
-import { winBaseEnv, writeNodeStub } from './helpers.ts'
+import { canonicalPathSync, cleanup, winBaseEnv, writeNodeStub } from './helpers.ts'
 
 async function fixture(t: TestContext, script = "console.log('Checked the cart.')", changes: Partial<Feedback> = {}) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'repro-agent-test-')))
-  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const root = canonicalPathSync(mkdtempSync(join(tmpdir(), 'repro-agent-test-')))
+  cleanup(t, () => rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }))
   const repo = join(root, 'test repository')
   execFileSync('git', ['init', '--quiet', '--template=', repo], {
     env: { PATH: process.env.PATH, HOME: root, USERPROFILE: root, ...winBaseEnv(), GIT_CONFIG_NOSYSTEM: '1' },
@@ -68,7 +70,7 @@ async function fixture(t: TestContext, script = "console.log('Checked the cart.'
   const server = createMcpServer(backend)
   await server.connect(serverSide)
   await client.connect(clientSide)
-  t.after(() => client.close())
+  cleanup(t, () => client.close())
 
   const run = async (flags: string[] = [], signal = new AbortController().signal) => {
     const opts = await options(['--repo', repo, '--project', 'storefront', ...flags])
@@ -82,13 +84,13 @@ async function fixture(t: TestContext, script = "console.log('Checked the cart.'
   }
 }
 
-function videoFixture(root: string) {
+async function videoFixture(root: string) {
   const video = join(root, 'sample with spaces.mp4')
-  execFileSync('ffmpeg', [
+  await promisify(execFile)('ffmpeg', [
     '-nostdin', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=6:duration=3',
-    '-f', 'lavfi', '-i', 'sine=frequency=440:duration=3', '-c:v', 'libx264', '-preset', 'ultrafast',
-    '-threads', '1', '-pix_fmt', 'yuv420p', '-c:a', 'aac', video,
-  ], { env: { PATH: process.env.PATH }, timeout: 10_000 })
+    '-f', 'lavfi', '-i', 'sine=frequency=440:duration=3',
+    ...(await h264EncodeArgs(undefined, { fast: true })), '-pix_fmt', 'yuv420p', '-c:a', 'aac', video,
+  ], { env: { PATH: process.env.PATH, ...winBaseEnv() }, timeout: 15_000 })
   return video
 }
 
@@ -96,7 +98,7 @@ test('local launch passes the actual MP4 path and sampled frames without requiri
   const f = await fixture(t, undefined, {
     durationMs: 3000, transcript: [], transcriptState: 'pending', markers: [{ atMs: 1260, text: 'Click' }],
   })
-  const video = videoFixture(f.root)
+  const video = await videoFixture(f.root)
   writeFileSync(join(f.repo, 'unfinished-change'), 'already changing this file')
   const binding = { repo: f.repo, project: f.item.project, apply: false }
   const recording = { ...f.item, status: 'draft' as const, sharedAt: null }
@@ -142,12 +144,12 @@ test('cancelling a running local command terminates the child and cleans up the 
   const f = await fixture(t, "setTimeout(() => console.log('Too late'), 30_000)", {
     durationMs: 3000, markers: [], transcript: [{ atMs: 50, text: 'Please inspect the badge.' }],
   })
-  const video = videoFixture(f.root)
+  const video = await videoFixture(f.root)
   const stop = new AbortController()
   watchFile(f.trace, { interval: 50 }, stats => {
     if (stats.size > 0) stop.abort()
   })
-  t.after(() => unwatchFile(f.trace))
+  cleanup(t, () => unwatchFile(f.trace))
   const signal = AbortSignal.any([stop.signal, AbortSignal.timeout(5000)])
   const opts = { repo: f.repo, project: f.item.project, apply: true, model: 'test-model' }
   await assert.rejects(runLocalAgent(opts, f.item, video, signal, f.standIn), /stopped/)
@@ -198,7 +200,7 @@ test('oversized transcripts are bounded and Repro keys are redacted from prompts
 test('triage claims atomically, uses the right project, paginates evidence and only relays the final reply', async t => {
   const f = await fixture(t)
   const initial = process.env
-  t.after(() => { process.env = initial })
+  cleanup(t, () => { process.env = initial })
   process.env = { ...initial, REPRO_TOKEN: 'secret-sentinel', REPRO_URL: 'https://repro.invalid/mcp', OTHER_KEY: 'do-not-relay' }
   assert.equal(await f.run(), 'review')
   assert.deepEqual(f.updates, ['queued -> in_progress', 'in_progress -> in_progress'])
@@ -271,7 +273,7 @@ test('watch cancellation interrupts a pending wait without a claim', async t => 
   const stop = new AbortController()
   const waiting = f.run(['--watch'], stop.signal)
   const timer = setTimeout(() => stop.abort(), 100)
-  t.after(() => clearTimeout(timer))
+  cleanup(t, () => clearTimeout(timer))
   await assert.rejects(waiting)
   assert.deepEqual(f.updates, [])
   assert.ok(!existsSync(f.trace))
@@ -283,7 +285,7 @@ test('local video review is opt-in, survives concurrent transcription and stays 
   const id = randomUUID()
   store.create({ ...f.item, id, status: 'draft', sharedAt: null, durationMs: 3000, markers: [], transcript: [], transcriptState: 'pending' })
   mkdirSync(store.directory(id))
-  copyFileSync(videoFixture(f.root), store.video(id))
+  copyFileSync(await videoFixture(f.root), store.video(id))
   const { connection, key } = store.connect('Reader', 'Storefront')
   const secret = 'mock-review-key'
   let reviews = 0
@@ -300,7 +302,7 @@ test('local video review is opt-in, survives concurrent transcription and stays 
     reviews++
     return 'The price is still $32. ' + secret + ' ' + key
   })
-  t.after(() => { agents.close(); store.close() })
+  cleanup(t, () => { agents.close(); store.close() })
   const binding = await agents.bind({ project: f.item.project, repo: f.repo, apply: false, astra: true })
   agents.start(id, binding.id)
   await t.waitFor(() => assert.equal(store.require(id).run?.state, 'review'))
@@ -339,7 +341,7 @@ test('an unavailable, failed or cancelled video review never dispatches code cha
     if (++reviews === 1) throw new Error('private error detail')
     return new Promise(resolve => signal.addEventListener('abort', () => resolve('stale reply')))
   })
-  t.after(() => { agents.close(); store.close() })
+  cleanup(t, () => { agents.close(); store.close() })
   const binding = await agents.bind(opts)
   agents.start(id, binding.id)
   await t.waitFor(() => assert.equal(store.require(id).run?.state, 'failed'))
@@ -382,7 +384,7 @@ for (const success of [true, false]) {
     const store = new Store(join(f.root, 'workspace'))
     const agents = new Agents(store, false, f.standIn, '')
     const jobs = new Recordings(store, agents)
-    t.after(() => {
+    cleanup(t, () => {
       jobs.close()
       agents.close()
       store.close()
@@ -392,7 +394,7 @@ for (const success of [true, false]) {
       }
     })
     const repo = await agents.bind({ project: f.item.project, repo: f.repo, apply: false })
-    const media = readFileSync(videoFixture(f.root))
+    const media = readFileSync(await videoFixture(f.root))
     const id = randomUUID()
     jobs.append(id, 0, media)
     jobs.complete(id, {
@@ -416,7 +418,7 @@ test('allowDirty permits edits on dirty repos, agents.update edits in place, and
     "fs.writeFileSync('fix.txt', 'patched\\n')",
     "console.log('Fixed bug.')",
   ].join('\n'))
-  const video = videoFixture(f.root)
+  const video = await videoFixture(f.root)
   writeFileSync(join(f.repo, 'dirty.txt'), 'uncommitted work')
   assert.equal(await validateRepo(f.repo, true, true), f.repo)
   await assert.rejects(validateRepo(f.repo, true, false), /clean checkout/)
@@ -428,7 +430,7 @@ test('allowDirty permits edits on dirty repos, agents.update edits in place, and
   copyFileSync(video, store.video(id))
 
   const agents = new Agents(store, false, f.standIn, '')
-  t.after(() => { agents.close(); store.close() })
+  cleanup(t, () => { agents.close(); store.close() })
 
   const binding = await agents.bind({ project: f.item.project, repo: f.repo, apply: false })
   const updated = await agents.update(binding.id, { apply: true, allowDirty: true, model: 'custom-model' })

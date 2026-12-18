@@ -51,7 +51,7 @@ async function workspace(t: TestContext, password?: string) {
     else process.env.REPRO_WHISPER_MODEL = model
     if (executable === undefined) delete process.env.REPRO_CODEX_BIN
     else process.env.REPRO_CODEX_BIN = executable
-    await rm(dataDir, { recursive: true, force: true })
+    await rm(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
   })
   await once(server, 'listening')
   async function restart() {

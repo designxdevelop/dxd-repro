@@ -8,6 +8,14 @@ function isWinBatch(file: string): boolean {
   return process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(file)
 }
 
+function taskkillPath(): string {
+  return join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe')
+}
+
+function createAbortError(): Error {
+  return Object.assign(new Error('The operation was aborted'), { name: 'AbortError' })
+}
+
 function cmdQuote(arg: string): string {
   if (/[\r\n\0]/.test(arg)) throw new Error('Invalid argument for child process.')
   if (!arg.length || /[\s"&|<>^()%!;=,]/.test(arg)) {
@@ -73,14 +81,55 @@ export function execCommand(
   options: ExecFileOptions & { encoding?: BufferEncoding | 'buffer' } = {},
 ): Promise<{ stdout: string | Buffer; stderr: string | Buffer }> {
   const resolved = resolveCommand(binary, args)
+  if (process.platform === 'win32') {
+    const { signal, timeout, killSignal, ...rest } = options
+    if (signal?.aborted) return Promise.reject(createAbortError())
+    return new Promise((resolve, reject) => {
+      let aborted = false
+      let timedOut = false
+      let timer: NodeJS.Timeout | undefined
+      let onAbort: (() => void) | undefined
+      const child = execFile(resolved.file, resolved.args, {
+        windowsHide: true,
+        ...rest,
+        ...(resolved.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+      }, (error, stdout, stderr) => {
+        if (timer) clearTimeout(timer)
+        if (onAbort && signal) signal.removeEventListener('abort', onAbort)
+        if (aborted) {
+          reject(createAbortError())
+        } else if (timedOut) {
+          reject(Object.assign(new Error('Command timed out'), {
+            killed: true, code: null, signal: killSignal ?? 'SIGKILL', stdout, stderr,
+          }))
+        } else if (error) {
+          Object.assign(error, { stdout, stderr })
+          reject(error)
+        } else {
+          resolve({ stdout, stderr })
+        }
+      })
+      if (signal) {
+        onAbort = () => {
+          aborted = true
+          killProcessTree(child, 'SIGKILL')
+        }
+        signal.addEventListener('abort', onAbort, { once: true })
+      }
+      if (timeout && timeout > 0) {
+        timer = setTimeout(() => {
+          timedOut = true
+          killProcessTree(child, 'SIGKILL')
+        }, timeout)
+        timer.unref()
+      }
+    })
+  }
   return new Promise((resolve, reject) => {
-    let onAbort: (() => void) | undefined
     const child = execFile(resolved.file, resolved.args, {
       windowsHide: true,
       ...options,
-      ...(resolved.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
     }, (error, stdout, stderr) => {
-      if (onAbort && options.signal) options.signal.removeEventListener('abort', onAbort)
       if (error) {
         Object.assign(error, { stdout, stderr })
         reject(error)
@@ -88,10 +137,7 @@ export function execCommand(
         resolve({ stdout, stderr })
       }
     })
-    if (options.signal && process.platform === 'win32') {
-      onAbort = () => killProcessTree(child, 'SIGKILL')
-      options.signal.addEventListener('abort', onAbort, { once: true })
-    }
+    void child
   })
 }
 
@@ -108,10 +154,11 @@ export function killProcessTree(child: ChildProcess, signal: NodeJS.Signals = 'S
   if (!child.pid) return
   try {
     if (process.platform === 'win32') {
-      if (signal === 'SIGKILL') {
-        execFile('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }, () => {})
-      }
-      child.kill(signal)
+      execFile(taskkillPath(), ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }, error => {
+        if (error && child.exitCode === null) {
+          try { child.kill('SIGKILL') } catch { /* already exited */ }
+        }
+      })
     } else if (detached) {
       process.kill(-child.pid, signal)
     } else {

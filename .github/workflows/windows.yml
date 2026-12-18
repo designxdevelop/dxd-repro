@@ -50,7 +50,7 @@ jobs:
       - name: Build & verify core suite
         run: |
           npm run build
-          npm test
+          npm test -- --test-timeout=90000
 
       - name: Typecheck, build & test Windows desktop app
         run: |

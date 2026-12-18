@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
-import { mkdir, mkdtemp, realpath, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { test } from 'node:test'
@@ -10,7 +10,7 @@ import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js'
 import { createApp } from '../server/app.ts'
 import { execCommand, findExecutable } from '../server/exec.ts'
 import { Store } from '../server/store.ts'
-import { assertPrivateMode, winBaseEnv } from './helpers.ts'
+import { assertPrivateMode, canonicalPath, winBaseEnv } from './helpers.ts'
 
 const codex = findExecutable('codex')
 
@@ -18,7 +18,7 @@ const codex = findExecutable('codex')
 // real accounts, globally installed plugins or model requests are involved.
 test('Codex CLI installs and refreshes Repro, then its cached MCP bridge opens an authenticated inbox',
   { skip: codex ? false : 'Codex CLI not installed', timeout: 60_000 }, async t => {
-    const home = await realpath(await mkdtemp(join(tmpdir(), 'repro-isolated-cli-')))
+    const home = await canonicalPath(await mkdtemp(join(tmpdir(), 'repro-isolated-cli-')))
     const dataDir = join(home, 'data')
     const config = join(home, '.codex')
     await mkdir(config, { mode: 0o700 })
@@ -34,7 +34,7 @@ test('Codex CLI installs and refreshes Repro, then its cached MCP bridge opens a
       server.closeAllConnections()
       site.close()
       store.close()
-      await rm(home, { recursive: true, force: true })
+      await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
     })
     await once(server, 'listening')
     const address = server.address()

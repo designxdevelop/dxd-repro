@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { constants, existsSync } from 'node:fs'
-import { chmod, copyFile, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { chmod, copyFile, cp, mkdir, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { test, type TestContext } from 'node:test'
+import { pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
-import { assertPrivateMode, trySymlinkFile, winBaseEnv, writeNodeStub } from './helpers.ts'
+import { assertPrivateMode, canonicalPath, cleanup, trySymlinkFile, winBaseEnv, writeNodeStub } from './helpers.ts'
 
 const root = resolve(import.meta.dirname, '..')
 const key = 'rp_' + 'A'.repeat(43)
@@ -16,8 +17,8 @@ const replacement = 'rp_' + 'B'.repeat(43)
 const url = 'http://127.0.0.1:4319/mcp'
 
 async function fixture(t: TestContext) {
-  const home = await realpath(await mkdtemp(join(tmpdir(), 'repro-install-')))
-  t.after(() => rm(home, { recursive: true, force: true }))
+  const home = await canonicalPath(await mkdtemp(join(tmpdir(), 'repro-install-')))
+  cleanup(t, () => rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }))
   const dir = join(home, '.config', 'repro')
   const file = join(dir, 'connection.json')
   const fetchStub = join(home, 'fetch.mjs')
@@ -69,10 +70,10 @@ async function fixture(t: TestContext) {
   `)
 
   async function run(args: string[] = [], env: Record<string, string> = {}, source = { root, node: process.execPath }) {
-    const result = await promisify(execFile)(source.node, ['--import', fetchStub, join(source.root, 'scripts/install-plugin.mjs'), ...args], {
+    const result = await promisify(execFile)(source.node, ['--import', pathToFileURL(fetchStub).href, join(source.root, 'scripts/install-plugin.mjs'), ...args], {
       cwd: home,
       timeout: 12_000,
-      env: { HOME: home, USERPROFILE: home, CODEX_HOME: join(home, 'codex-home'), PATH: home, ...winBaseEnv(), ...env },
+      env: { ...winBaseEnv(), HOME: home, USERPROFILE: home, TMPDIR: home, TEMP: home, TMP: home, CODEX_HOME: join(home, 'codex-home'), PATH: home, ...env },
     }).then(({ stdout, stderr }) => ({ code: 0, text: stdout + stderr }),
       error => ({ code: error.code, text: error.stdout + error.stderr }))
     const calls = (await readFile(log, 'utf8')).trim()
@@ -236,7 +237,7 @@ test('help and unknown arguments do no work, and --replace cannot overwrite unre
     const refused = await run(['--replace'], { REPRO_TOKEN: replacement })
     assert.equal(refused.code, 1)
     assert.equal(refused.calls, '')
-    assert.equal(await realpath(file), target)
+    assert.equal(await canonicalPath(file), target)
     await rm(file)
   }
   await writeFile(file, '{"database":true}', { mode: 0o600 })

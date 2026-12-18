@@ -2,12 +2,15 @@ import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { existsSync, realpath as fsRealpath } from 'node:fs'
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
+import { promisify } from 'node:util'
+
+const realpath = promisify(fsRealpath.native)
 
 test('Windows packaged bundle verifies LGPL FFmpeg, runs server, and hands off a recording',
   { skip: process.platform !== 'win32', timeout: 120_000 }, async t => {
@@ -66,7 +69,7 @@ test('Windows packaged bundle verifies LGPL FFmpeg, runs server, and hands off a
         await exit
         clearTimeout(timer)
       }
-      await rm(base, { recursive: true, force: true })
+      await rm(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
     })
 
     await mkdir(repo, { recursive: true })

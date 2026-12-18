@@ -1,7 +1,8 @@
-import { lstat, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { realpath as fsRealpath } from 'node:fs'
+import { lstat, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
-import { parseArgs, stripVTControlCharacters } from 'node:util'
+import { parseArgs, promisify, stripVTControlCharacters } from 'node:util'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js'
@@ -11,6 +12,7 @@ import { execCommand, findExecutable, killProcessTree, spawnCommand } from '../s
 import { previewTimes } from '../server/mcp.ts'
 import { getFrame } from '../server/media.ts'
 
+const realpath = promisify(fsRealpath.native)
 const usage = 'npm run agent -- --repo <Git root> --project <name> [--watch] [--apply] [--allow-dirty] [--model <id>]'
 class RunnerError extends Error {}
 type LocalOptions = Omit<Repository, 'id'>
@@ -356,7 +358,7 @@ export async function runLocalAgent(
     if (!samePath(await validateRepo(repo, options.apply, Boolean(options.allowDirty)), repo)) throw new RunnerError('Repository path changed during processing.')
     return await runCodex({ ...options, repo }, { images, videoPath, report }, signal, binary, hooks?.onLog)
   } finally {
-    await rm(dir, { recursive: true, force: true })
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
   }
 }
 
@@ -390,7 +392,7 @@ export async function processNext(client: Client, opts: Options, signal: AbortSi
       checkItem(current.data, project, id, version)
       reply = await runCodex({ ...opts, repo }, data, signal, binary)
     } finally {
-      await rm(dir, { recursive: true, force: true })
+      await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
     }
   } catch (error) {
     if (!signal.aborted) {

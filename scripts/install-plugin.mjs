@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { constants, accessSync, statSync } from 'node:fs'
-import { link, lstat, mkdir, open, realpath, rename, unlink, writeFile } from 'node:fs/promises'
+import { constants, accessSync, realpath as fsRealpath, statSync } from 'node:fs'
+import { link, lstat, mkdir, open, rename, unlink, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { delimiter, isAbsolute, join, resolve } from 'node:path'
 import { createInterface } from 'node:readline/promises'
@@ -9,6 +9,8 @@ import { Writable } from 'node:stream'
 import { promisify } from 'node:util'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
+
+const realpath = promisify(fsRealpath.native)
 
 const root = resolve(import.meta.dirname, '..')
 const directory = join(homedir(), '.config', 'repro')

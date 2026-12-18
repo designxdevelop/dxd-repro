@@ -114,7 +114,7 @@ export class AndroidSession {
     if (child?.pid && child.exitCode === null) {
       if (process.platform === 'win32') {
         // Sending WM_CLOSE (taskkill without /F) closes scrcpy's SDL window gracefully so MP4 moov headers flush.
-        exec('taskkill', ['/pid', String(child.pid)], { windowsHide: true, timeout: 4000 }).catch(() => {})
+        exec(join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe'), ['/pid', String(child.pid)], { windowsHide: true, timeout: 4000 }).catch(() => {})
       } else {
         try { child.kill('SIGINT') } catch { /* ignore */ }
       }
@@ -124,7 +124,7 @@ export class AndroidSession {
       ])
       if (!finished && child.pid) {
         if (process.platform === 'win32') {
-          await exec('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }).catch(() => {})
+          await exec(join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe'), ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }).catch(() => {})
         } else {
           try { child.kill('SIGKILL') } catch { /* ignore */ }
         }

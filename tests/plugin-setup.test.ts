@@ -1,20 +1,20 @@
 import assert from 'node:assert/strict'
 import { once } from 'node:events'
 import { existsSync } from 'node:fs'
-import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import { createApp } from '../server/app.ts'
 import { PluginInstaller, pluginSetup } from '../server/plugin.ts'
 import { RequestError, Store } from '../server/store.ts'
-import { assertPrivateMode, trySymlinkFile, winBaseEnv, writeNodeStub } from './helpers.ts'
+import { assertPrivateMode, canonicalPath, cleanup, trySymlinkFile, winBaseEnv, writeNodeStub } from './helpers.ts'
 
 async function profile(t: TestContext) {
-  const home = await realpath(await mkdtemp(join(tmpdir(), 'repro-plugin-setup-')))
+  const home = await canonicalPath(await mkdtemp(join(tmpdir(), 'repro-plugin-setup-')))
   const env = {
-    HOME: home, USERPROFILE: home, CODEX_HOME: join(home, '.codex'), PATH: join(home, 'bin'),
-    TMPDIR: home, TEMP: home, TMP: home, ...winBaseEnv(),
+    ...winBaseEnv(), HOME: home, USERPROFILE: home, CODEX_HOME: join(home, '.codex'), PATH: join(home, 'bin'),
+    TMPDIR: home, TEMP: home, TMP: home,
     XDG_CONFIG_HOME: join(home, '.config'), XDG_DATA_HOME: join(home, '.local'),
     REPRO_CODEX_BIN: 'codex', REPRO_WHISPER_MODEL: 'off', REPRO_PASSWORD: 'not-for-installer',
     REPRO_TOKEN: 'rp_' + 'A'.repeat(43), REPRO_URL: 'https://example.invalid/mcp',
@@ -22,12 +22,12 @@ async function profile(t: TestContext) {
   }
   const previous = Object.keys(env).map(name => [name, process.env[name]] as const)
   Object.assign(process.env, env)
-  t.after(async () => {
+  cleanup(t, async () => {
     for (const [name, value] of previous) {
       if (value === undefined) delete process.env[name]
       else process.env[name] = value
     }
-    await rm(home, { recursive: true, force: true })
+    await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
   })
   assert.equal(homedir(), home)
   await mkdir(env.CODEX_HOME, { mode: 0o700 })
@@ -56,7 +56,7 @@ async function profile(t: TestContext) {
   `)
   const dataDir = join(home, 'workspace')
   const store = new Store(dataDir)
-  t.after(() => store.close())
+  cleanup(t, () => store.close())
   const installer = new PluginInstaller(store, false, true)
   const folder = join(home, '.config', 'repro')
   const file = join(folder, 'connection.json')
@@ -67,7 +67,7 @@ async function profile(t: TestContext) {
 async function localWorkspace(t: TestContext, dataDir: string) {
   const site = createApp({ dataDir })
   const server = site.app.listen(0, '127.0.0.1')
-  t.after(() => {
+  cleanup(t, () => {
     server.close()
     server.closeAllConnections()
     site.close()

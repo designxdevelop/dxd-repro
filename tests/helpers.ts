@@ -1,7 +1,44 @@
 import assert from 'node:assert/strict'
-import { writeFileSync } from 'node:fs'
+import { realpath as fsRealpath, realpathSync, writeFileSync } from 'node:fs'
 import { stat, symlink } from 'node:fs/promises'
 import { join } from 'node:path'
+import type { TestContext } from 'node:test'
+import { promisify } from 'node:util'
+
+const realpathNative = promisify(fsRealpath.native)
+const cleanups = new WeakMap<TestContext, Array<() => unknown | Promise<unknown>>>()
+
+/** Canonicalize a path natively (expanding Windows 8.3 short names and junctions). */
+export function canonicalPath(path: string): Promise<string> {
+  return realpathNative(path)
+}
+
+/** Synchronous variant of canonicalPath for synchronous test fixtures. */
+export function canonicalPathSync(path: string): string {
+  return realpathSync.native(path)
+}
+
+/** Register a per-test cleanup callback guaranteed to run in LIFO order even if an earlier hook throws. */
+export function cleanup(t: TestContext, fn: () => unknown | Promise<unknown>) {
+  let stack = cleanups.get(t)
+  if (!stack) {
+    stack = []
+    cleanups.set(t, stack)
+    t.after(async () => {
+      let firstError: unknown
+      while (stack!.length) {
+        const next = stack!.pop()!
+        try {
+          await next()
+        } catch (error) {
+          firstError ??= error
+        }
+      }
+      if (firstError !== undefined) throw firstError
+    })
+  }
+  stack.push(fn)
+}
 
 /** Write a Node executable stub that runs cleanly on both POSIX and Windows. */
 export function writeNodeStub(dir: string, name: string, jsBody: string): string {

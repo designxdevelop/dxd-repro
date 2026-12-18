@@ -1,14 +1,14 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { once } from 'node:events'
-import { copyFile, mkdir, mkdtemp, realpath, rm } from 'node:fs/promises'
+import { copyFile, mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { runLocalAgent } from '../scripts/agent.ts'
 import { findExecutable } from '../server/media.ts'
-import { winBaseEnv, writeNodeStub } from './helpers.ts'
+import { canonicalPath, winBaseEnv, writeNodeStub } from './helpers.ts'
 
 const codex = findExecutable('codex')
 
@@ -17,13 +17,13 @@ const codex = findExecutable('codex')
 test('Codex CLI accepts the production flags, stdin prompt and image attachments', {
   skip: codex ? false : 'Codex CLI not installed', timeout: 35_000,
 }, async t => {
-  const root = await realpath(await mkdtemp(join(tmpdir(), 'repro-codex-wire-')))
+  const root = await canonicalPath(await mkdtemp(join(tmpdir(), 'repro-codex-wire-')))
   const home = join(root, 'home'), repo = join(root, 'repo')
   const config = join(home, '.codex')
   await mkdir(config, { recursive: true, mode: 0o700 })
-  const env = { PATH: process.env.PATH, HOME: home, USERPROFILE: home, CODEX_HOME: config, XDG_CONFIG_HOME: join(home, '.config'),
+  const env = { ...winBaseEnv(), PATH: process.env.PATH, HOME: home, USERPROFILE: home, CODEX_HOME: config, XDG_CONFIG_HOME: join(home, '.config'),
     XDG_DATA_HOME: join(home, 'data'), LOCALAPPDATA: join(home, 'data'), APPDATA: join(home, 'data'),
-    TMPDIR: root, NO_PROXY: '127.0.0.1,localhost', ...winBaseEnv() }
+    TMPDIR: root, TEMP: root, TMP: root, NO_PROXY: '127.0.0.1,localhost' }
   execFileSync('git', ['init', '--quiet', '--template=', repo], {env})
   const requests: string[] = []
   const server = createServer(async (req, res) => {
@@ -54,7 +54,7 @@ test('Codex CLI accepts the production flags, stdin prompt and image attachments
   t.after(async () => {
     server.close()
     server.closeAllConnections()
-    await rm(root, {recursive:true,force:true})
+    await rm(root, {recursive:true,force:true, maxRetries: 5, retryDelay: 50})
   })
   server.listen(0,'127.0.0.1')
   await once(server,'listening')

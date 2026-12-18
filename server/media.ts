@@ -20,6 +20,15 @@ function mediaEnv(): NodeJS.ProcessEnv {
   return env
 }
 
+export function parseVideoEncoders(stdout: string): Set<string> {
+  const detected = new Set<string>()
+  for (const line of stdout.split(/\r?\n/)) {
+    const match = line.match(/^\s*V[A-Z.]{5}\s+(\S+)/)
+    if (match) detected.add(match[1])
+  }
+  return detected
+}
+
 export async function h264EncodeArgs(binary?: string, { fast = false } = {}): Promise<string[]> {
   const tool = binary ?? findExecutable('ffmpeg')
   let encoders = tool ? encoderCache.get(tool) : undefined
@@ -28,11 +37,7 @@ export async function h264EncodeArgs(binary?: string, { fast = false } = {}): Pr
       const { stdout } = await execCommand(tool, ['-hide_banner', '-encoders'], {
         encoding: 'utf8', timeout: 10_000, env: mediaEnv(),
       })
-      const detected = new Set<string>()
-      for (const line of String(stdout).split(/\r?\n/)) {
-        const match = line.match(/^\s*[V.][F.]{5}\s+(\S+)/)
-        if (match) detected.add(match[1])
-      }
+      const detected = parseVideoEncoders(String(stdout))
       if (detected.size) {
         encoderCache.set(tool, detected)
         encoders = detected

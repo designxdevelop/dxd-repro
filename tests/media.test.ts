@@ -9,21 +9,21 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import { getAudio, getFrame, h264EncodeArgs, mediaAvailable, prepareVideo, readSoundtrack, writeNarration } from '../server/media.ts'
 import { defaultModelPath, transcribe, transcriptionAvailable, transcriptionStatus } from '../server/transcription.ts'
-import { trySymlinkFile, writeNodeStub } from './helpers.ts'
+import { trySymlinkFile, cleanup, writeNodeStub } from './helpers.ts'
 
 const run = promisify(execFile)
 const ffmpeg = (...args: string[]) => run('ffmpeg', ['-nostdin', '-v', 'error', '-threads', '1', ...args], { timeout: 15_000 })
 
 async function scratch(t: TestContext) {
   const dir = await mkdtemp(join(tmpdir(), 'repro test-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  cleanup(t, () => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }))
   return dir
 }
 
 function setEnv(t: TestContext, key: string, value: string) {
   const previous = process.env[key]
   process.env[key] = value
-  t.after(() => {
+  cleanup(t, () => {
     if (previous === undefined) delete process.env[key]
     else process.env[key] = previous
   })

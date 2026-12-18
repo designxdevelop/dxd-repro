@@ -11,7 +11,9 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js'
 import { createApp } from '../server/app.ts'
+import { h264EncodeArgs } from '../server/media.ts'
 import { Store } from '../server/store.ts'
+import { winBaseEnv } from './helpers.ts'
 
 test('Streamable HTTP delivers scoped media and rejects revoked keys', { timeout: 30_000 }, async t => {
   const previousModel = process.env.REPRO_WHISPER_MODEL
@@ -32,7 +34,7 @@ test('Streamable HTTP delivers scoped media and rejects revoked keys', { timeout
     server.closeAllConnections()
     app.close()
     store.close()
-    await rm(dataDir, { recursive: true, force: true })
+    await rm(dataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
   })
   await once(server, 'listening')
   const address = server.address()
@@ -49,8 +51,8 @@ test('Streamable HTTP delivers scoped media and rejects revoked keys', { timeout
     '-nostdin', '-v', 'error',
     '-f', 'lavfi', '-i', 'testsrc2=size=320x240:rate=10:duration=4',
     '-f', 'lavfi', '-i', 'sine=frequency=800:duration=4',
-    '-c:v', 'libx264', '-threads:v', '1', '-c:a', 'aac', store.video(id),
-  ], { timeout: 15_000 })
+    ...(await h264EncodeArgs(undefined, { fast: true })), '-pix_fmt', 'yuv420p', '-c:a', 'aac', store.video(id),
+  ], { timeout: 15_000, env: { PATH: process.env.PATH, ...winBaseEnv() } })
   store.create({
     id, title: 'Synthetic test', project: 'General', notes: 'Testing', markers: [{ atMs: 1100, text: 'Check' }],
     source: 'screen', width: 320, height: 240, durationMs: 4000, hasAudio: true,

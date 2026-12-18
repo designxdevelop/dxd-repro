@@ -240,7 +240,7 @@ async function transcribeWithOpenAI(
     if (error instanceof Error && error.message.includes('24 MiB')) throw error
     throw new Error('OpenAI transcription failed. Check your API key and network access.')
   } finally {
-    await rm(directory, { recursive: true, force: true })
+    await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
   }
 }
 
@@ -300,6 +300,6 @@ export async function transcribe(
     signal?.throwIfAborted()
     throw new Error('Local transcription failed. Check the Whisper CLI and model file.')
   } finally {
-    await rm(directory, { recursive: true, force: true })
+    await rm(directory, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
   }
 }

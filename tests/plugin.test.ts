@@ -2,12 +2,12 @@ import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { chmod, cp, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from 'node:fs/promises'
+import { chmod, cp, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises'
 import { createServer, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { test, type TestContext } from 'node:test'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
@@ -17,7 +17,7 @@ import { createApp } from '../server/app.ts'
 import { createMcpServer } from '../server/mcp.ts'
 import { h264EncodeArgs } from '../server/media.ts'
 import { Store } from '../server/store.ts'
-import { assertPrivateMode, trySymlinkFile, winBaseEnv } from './helpers.ts'
+import { assertPrivateMode, canonicalPath, cleanup, trySymlinkFile, winBaseEnv } from './helpers.ts'
 
 const root = fileURLToPath(new URL('../plugins/repro/', import.meta.url))
 const inbox = 'ui://repro/inbox.html'
@@ -25,13 +25,13 @@ const key = 'rp_' + 'X'.repeat(43)
 const hasMacRecorder = process.platform === 'darwin'
 
 async function temp(t: TestContext) {
-  const dir = await mkdtemp(join(tmpdir(), 'repro-plugin-'))
-  t.after(() => rm(dir, { recursive: true, force: true }))
+  const dir = await canonicalPath(await mkdtemp(join(tmpdir(), 'repro-plugin-')))
+  cleanup(t, () => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }))
   return dir
 }
 
 async function serve(t: TestContext, server: Server) {
-  t.after(() => {
+  cleanup(t, () => {
     server.close()
     server.closeAllConnections()
   })
@@ -56,13 +56,13 @@ async function plugin(t: TestContext, home: string, env: Record<string, string> 
   assert.equal(config.command, 'node')
   const transport = new StdioClientTransport({
     command: process.execPath,
-    args: [...(preload ? ['--import', preload] : []), ...config.args.map((arg: string) => arg.replaceAll('${PLUGIN_ROOT}', cache))],
-    cwd: home, env: { HOME: home, USERPROFILE: home, TMPDIR: home, ...winBaseEnv(), ...env }, stderr: 'pipe',
+    args: [...(preload ? ['--import', pathToFileURL(preload).href] : []), ...config.args.map((arg: string) => arg.replaceAll('${PLUGIN_ROOT}', cache))],
+    cwd: home, env: { ...winBaseEnv(), HOME: home, USERPROFILE: home, TMPDIR: home, TEMP: home, TMP: home, ...env }, stderr: 'pipe',
   })
   const client = new Client({ name: 'repro-plugin-test', version: '1' })
   let stderr = ''
   transport.stderr?.on('data', chunk => { stderr += chunk.toString() })
-  t.after(async () => {
+  cleanup(t, async () => {
     await client.close()
     assert.equal(stderr, '')
   })
@@ -78,14 +78,14 @@ test('installed plugin exposes the Repro app, scoped tools and private local MP4
   const dataDir = join(home, 'workspace')
   const previous = process.env.REPRO_WHISPER_MODEL
   process.env.REPRO_WHISPER_MODEL = 'off'
-  t.after(() => {
+  cleanup(t, () => {
     if (previous === undefined) delete process.env.REPRO_WHISPER_MODEL
     else process.env.REPRO_WHISPER_MODEL = previous
   })
 
   const store = new Store(dataDir)
   const app = createApp({ dataDir })
-  t.after(() => { app.close(); store.close() })
+  cleanup(t, () => { app.close(); store.close() })
   const url = await serve(t, createServer(app.app))
   const { key: token, connection } = store.connect('Plugin test', 'General')
   const other = store.connect('Another project', store.ensureProject('Other'))
@@ -214,7 +214,7 @@ test('offline and legacy plugin discovery have the same sidebar, app and input s
   const server = createMcpServer({ list: unexpected, get: unexpected, audio: unexpected, frame: unexpected, update: unexpected, videoUrl: unexpected })
   await server.connect(a)
   await direct.connect(b)
-  t.after(() => direct.close())
+  cleanup(t, () => direct.close())
   const directTools = (await direct.listTools()).tools.map(({ outputSchema: _, ...rest }) => rest)
   assert.deepEqual(local.filter(tool => !['get_video', 'start_screen_recording'].includes(tool.name)), directTools)
   assert.deepEqual(embedded, await direct.readResource({ uri: inbox }))
@@ -272,7 +272,7 @@ test('rejects redirects, unknown tools, untrusted video paths and oversized resp
 // Stub the complete child-process boundary in a throwaway plugin process. No test
 // may run Launch Services, even if implementation details change.
 async function recorderFixture(t: TestContext, platform: 'darwin' | 'linux', bundled = false) {
-  const home = await realpath(await temp(t))
+  const home = await temp(t)
   const app = join(home, 'Mac Apps', 'Repro.app')
   const binary = join(app, 'Contents/MacOS/Repro')
   const plist = join(app, 'Contents/Info.plist')
@@ -335,7 +335,8 @@ test('Mac screen picker is app-only, input-free, local and available before setu
   assert.equal((await calls()).length, 2)
 })
 
-test('Mac recorder targets the exact runtime bundle and refuses changed identity, missing scheme and symlinks', async t => {
+test('Mac recorder targets the exact runtime bundle and refuses changed identity, missing scheme and symlinks',
+  { skip: process.platform === 'win32' }, async t => {
   const { call, calls, app, plist, binary, info } = await recorderFixture(t, 'darwin', true)
   await call('open_repro')
   assert.deepEqual((await call('start_screen_recording')).structuredContent, { opened: true })

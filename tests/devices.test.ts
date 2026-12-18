@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { existsSync } from 'node:fs'
-import { mkdtemp, readFile, readdir, realpath, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
 import { request as http } from 'node:http'
 import { request as https } from 'node:https'
 import { tmpdir } from 'node:os'
@@ -17,7 +17,7 @@ import { createApp } from '../server/app.ts'
 import { h264EncodeArgs } from '../server/media.ts'
 import { Store } from '../server/store.ts'
 import { CHUNK_SIZE, MAX_BYTES, type Device, type Workspace } from '../shared/types.ts'
-import { assertPrivateMode, winBaseEnv, writeNodeStub } from './helpers.ts'
+import { assertPrivateMode, canonicalPath, winBaseEnv, writeNodeStub } from './helpers.ts'
 
 const exec = promisify(execFile)
 const meta = { title: 'Cart 🛒', notes: 'After adding two items.', markers: [{ atMs: 230, text: 'Count' }] }
@@ -82,7 +82,7 @@ async function pinned(origin: string, pin: string) {
 }
 
 async function workspace(t: TestContext, hosted = false) {
-  const root = await mkdtemp(join(tmpdir(), 'repro-phone-'))
+  const root = await canonicalPath(await mkdtemp(join(tmpdir(), 'repro-phone-')))
   const original = process.env
   // Never bind a physical interface, use an existing user profile, or run a real agent.
   const stub = writeNodeStub(root, 'fake-codex', "require('node:fs').readFileSync(0); console.log('Reviewed synthetic clip')")
@@ -102,7 +102,7 @@ async function workspace(t: TestContext, hosted = false) {
     close()
     store.close()
     process.env = original
-    await rm(root, { recursive: true, force: true })
+    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
   })
   await once(server, 'listening')
   function owner() {
@@ -260,7 +260,7 @@ test('Codex delivery pins its original repository and access mode, with a tempor
   await exec('git', ['init', '--quiet', repo], {
     env: { PATH: process.env.PATH, HOME: w.root, USERPROFILE: w.root, ...winBaseEnv(), GIT_CONFIG_NOSYSTEM: '1' },
   })
-  const binding = w.store.linkRepo({ project: 'General', repo: await realpath(repo), apply: false })
+  const binding = w.store.linkRepo({ project: 'General', repo: await canonicalPath(repo), apply: false })
   const { phone, token, route } = await w.pair({ ...intent, destination: 'codex', repositoryId: binding.id })
   assert.deepEqual(route, { ...draft, destination: 'codex' })
   const item = upload(randomUUID(), await video(), token)
