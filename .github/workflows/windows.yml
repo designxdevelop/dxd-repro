@@ -139,6 +139,20 @@ jobs:
               if ($sig.Status -ne "Valid") { throw "Invalid signature on $bin : $($sig.StatusMessage)" }
             }
           }
+          if ($signed) {
+            # Signatures change the bytes. Generate the updater feed only after signing.
+            $version = (Get-Content windows/package.json -Raw | ConvertFrom-Json).version
+            $file = Get-Item $installer
+            if ($file.Name -ne "Repro-Setup-$version-x64.exe") { throw "Unexpected installer name" }
+            $hash = [Convert]::ToBase64String([Convert]::FromHexString((Get-FileHash $installer -Algorithm SHA512).Hash))
+            @{
+              version = $version
+              files = @(@{ url = $file.Name; sha512 = $hash; size = $file.Length })
+              path = $file.Name
+              sha512 = $hash
+              releaseDate = [DateTime]::UtcNow.ToString("o")
+            } | ConvertTo-Json -Depth 4 | Set-Content artifacts/windows/latest.yml -Encoding utf8NoBOM
+          }
           $sums = @()
           foreach ($f in @($installer, $zip)) {
             $h = (Get-FileHash -Path $f -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -155,3 +169,4 @@ jobs:
             artifacts/windows/Repro-Setup-*.exe
             artifacts/windows/Repro-*-Windows-x64.zip
             artifacts/windows/SHA256SUMS-windows.txt
+            artifacts/windows/latest.yml

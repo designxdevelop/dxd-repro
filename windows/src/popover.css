@@ -323,6 +323,7 @@ button {
   overflow-y: auto;
 }
 .picker-item {
+  min-width: 0;
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--card);
@@ -334,4 +335,4 @@ button {
 }
 .picker-item:hover { border-color: var(--coral); }
 .picker-item img { width: 100%; height: 78px; object-fit: cover; border-radius: 4px; background: #000; }
-.picker-item span { font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.picker-item span { max-width: 100%; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }

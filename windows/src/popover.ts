@@ -14,7 +14,7 @@ const el = <T extends HTMLElement>(id: string) => document.getElementById(id) as
 let current: DesktopBridgeState | null = null
 let activeCapture: ActiveCapture | null = null
 let connectFolder: string | null = null
-let pickingScreen = false
+let pickingScreen: symbol | null = null
 let showNotes = false
 
 function formatTime(sec: number): string {
@@ -23,11 +23,15 @@ function formatTime(sec: number): string {
   return `${m}:${s}`
 }
 
-function scheduleResize() {
-  requestAnimationFrame(() => {
-    const height = el('app').getBoundingClientRect().height
-    void desktop.resize(Math.ceil(height))
-  })
+let lastRequestedHeight: number | undefined
+
+async function scheduleResize() {
+  await new Promise(requestAnimationFrame)
+  const height = Math.ceil(el('app').getBoundingClientRect().height)
+  // Avoid resizing and repositioning the native window on every timer tick.
+  if (height === lastRequestedHeight) return
+  lastRequestedHeight = height
+  return desktop.resize(height)
 }
 
 function renderLatest(s: DesktopBridgeState) {
@@ -278,21 +282,35 @@ async function openFolderPicker() {
 }
 
 async function openScreenPicker() {
-  const sources = await desktop.listSources()
+  if (pickingScreen) return
+  const request = Symbol()
+  pickingScreen = request
   const grid = el('picker-grid')
-  grid.innerHTML = ''
-  if (!sources.length) {
-    const empty = document.createElement('p')
-    empty.className = 'muted small'
-    empty.textContent = 'No screens or windows are available right now.'
-    grid.appendChild(empty)
+  const message = document.createElement('p')
+  message.className = 'muted small'
+  message.setAttribute('role', 'status')
+  message.textContent = 'Finding screens and windows…'
+  grid.replaceChildren(message)
+  renderConnectSheet()
+
+  const sources = await desktop.listSources(false).catch(() => null)
+  if (pickingScreen !== request) return
+  if (!sources?.length) {
+    message.textContent = sources
+      ? 'No screens or windows are available right now.'
+      : 'Could not load screens and windows. Cancel and try again.'
+    scheduleResize()
+    return
   }
+  const images = new Map<string, HTMLImageElement>()
+  grid.replaceChildren()
   for (const src of sources) {
     const btn = document.createElement('button')
     btn.type = 'button'
     btn.className = 'picker-item'
     const img = document.createElement('img')
-    img.src = src.thumbnail
+    images.set(src.id, img)
+    btn.title = src.name
     img.alt = ''
     const span = document.createElement('span')
     span.textContent = src.name
@@ -300,13 +318,28 @@ async function openScreenPicker() {
     btn.onclick = () => { void beginSelectedScreen(src.id) }
     grid.appendChild(btn)
   }
-  pickingScreen = true
+  // Windows blocks the main process while starting preview enumeration. Let the
+  // window expand and give quick selections a chance to skip that work entirely.
+  await scheduleResize()
+  await new Promise(resolve => setTimeout(resolve, 600))
+  if (pickingScreen !== request) return
+  const previews = await desktop.listSources(true).catch(() => [])
+  if (pickingScreen !== request) return
+  for (const preview of previews) {
+    const img = images.get(preview.id)
+    if (img) img.src = preview.thumbnail
+  }
+}
+
+function closeScreenPicker() {
+  pickingScreen = null
+  el('picker-grid').replaceChildren()
   renderConnectSheet()
+  scheduleResize()
 }
 
 async function beginSelectedScreen(sourceId: string) {
-  pickingScreen = false
-  renderConnectSheet()
+  closeScreenPicker()
   if (!current) return
   try {
     activeCapture = await startScreenCapture({
@@ -442,9 +475,8 @@ el('primary-btn').addEventListener('click', () => {
 })
 
 el('picker-cancel').addEventListener('click', () => {
-  pickingScreen = false
+  closeScreenPicker()
   if (current?.screenRequested) void desktop.dismissScreenRequest()
-  renderConnectSheet()
 })
 
 el('connect-apply').addEventListener('change', renderConnectSheet)

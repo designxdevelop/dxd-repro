@@ -37,6 +37,9 @@ test('Windows packaged bundle verifies LGPL FFmpeg, runs server, and hands off a
       assert.ok(existsSync(required), 'Missing packaged file: ' + required)
     }
 
+    assert.equal(await readFile(join(resources, 'app-update.yml'), 'utf8'),
+      await readFile('windows/app-update.yml', 'utf8'))
+
     const versionOut = execFileSync(ffmpegExe, ['-version'], { encoding: 'utf8', windowsHide: true })
     assert.ok(!versionOut.includes('--enable-gpl'), 'Expected LGPL FFmpeg build without --enable-gpl')
     const licenseOut = execFileSync(ffmpegExe, ['-L'], { encoding: 'utf8', windowsHide: true })

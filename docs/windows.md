@@ -12,6 +12,10 @@ Repro runs on **Windows 10 and Windows 11 (x64)** via a system tray app that bun
 5. **Android via USB** downloads Genymobile's checksum-pinned Windows `scrcpy` + `adb` tools into `%LOCALAPPDATA%\Repro\Tools`.
    - *iPhone/iPad note:* Windows has no native USB screen capture driver equivalent to macOS CoreMediaIO, so iPhone capture on Windows uses **Settings → Pair phone (beta)** over Wi-Fi.
 
+Starting with 0.1.4, installed copies check for updates 30 seconds after launch and every six hours while idle. Repro downloads newer signed installers and applies them on normal quit. Users of 0.1.3 and the portable ZIP can [download the installer](https://designxdevelop.com/repro/).
+
+For releases, publish the signed workflow's versioned EXE and ZIP first. Verify their SHA-256 checksums and public download routes before publishing the matching `latest.yml` to the root of the release bucket. Never cache the feed as immutable.
+
 Local state lives in `%LOCALAPPDATA%\Repro\`:
 - `Workspace\` — SQLite database, recordings, settings, and optional Whisper model
 - `Recordings\` — local outbox takes pending upload (`Recording.mp4` / `Recording.webm` + `info.json`)

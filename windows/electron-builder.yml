@@ -1,3 +1,4 @@
+publish: null
 appId: dev.repro.windows
 productName: Repro
 copyright: Copyright © 2026 Design X Develop LLC
@@ -9,6 +10,8 @@ files:
   - dist/**/*
   - package.json
 extraResources:
+  - from: app-update.yml
+    to: app-update.yml
   - from: ../artifacts/win-staging/workspace
     to: workspace
   - from: ../artifacts/win-staging/helpers

@@ -30,7 +30,7 @@ const api = {
     astra: boolean
   }): Promise<void> => ipcRenderer.invoke('repo:connect', input),
   installAndroidTools: (): Promise<void> => ipcRenderer.invoke('android:install'),
-  listSources: (): Promise<DesktopSource[]> => ipcRenderer.invoke('sources:list'),
+  listSources: (previews: boolean): Promise<DesktopSource[]> => ipcRenderer.invoke('sources:list', previews),
   beginScreenTake: (input: { sourceId: string; ext: 'mp4' | 'webm' }): Promise<OfflineTake> =>
     ipcRenderer.invoke('capture:begin-screen', input),
   writeChunk: (id: string, data: ArrayBuffer): Promise<void> => ipcRenderer.invoke('capture:chunk', id, data),

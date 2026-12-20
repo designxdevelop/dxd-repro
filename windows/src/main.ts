@@ -12,6 +12,7 @@ import {
   shell,
   Tray,
 } from 'electron'
+import { autoUpdater } from 'electron-updater'
 import { createWriteStream, existsSync, readFileSync, rmSync, type WriteStream } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { AndroidSession, findAndroidTools } from './android.ts'
@@ -50,6 +51,7 @@ const prefs = new PrefsStore(supportDir)
 
 let tray: Tray | null = null
 let win: BrowserWindow | null = null
+let popoverHeight = 460
 let quitting = false
 let preventBlurHide = false
 let lastBlurAt = 0
@@ -249,7 +251,8 @@ function positionPopover() {
   const bounds = tray?.getBounds()
   const display = bounds ? screen.getDisplayMatching(bounds) : screen.getPrimaryDisplay()
   const area = display.workArea
-  const [width, height] = win.getSize()
+  const width = POPOVER_WIDTH
+  const height = Math.max(240, Math.min(popoverHeight, POPOVER_MAX_HEIGHT, area.height - 24))
   let x = area.x + area.width - width - 12
   let y = area.y + area.height - height - 12
   if (bounds && bounds.width > 0 && bounds.height > 0) {
@@ -262,7 +265,8 @@ function positionPopover() {
   }
   x = Math.max(area.x + 8, Math.min(x, area.x + area.width - width - 8))
   y = Math.max(area.y + 8, Math.min(y, area.y + area.height - height - 8))
-  win.setPosition(x, y, false)
+  // At fractional display scales, reusing getSize() can compound rounding on every move.
+  win.setBounds({ x, y, width, height }, false)
 }
 
 function showPopover() {
@@ -389,11 +393,7 @@ function setupIPC() {
 
   ipcMain.handle('window:resize', (_event, height: number) => {
     if (!win || !Number.isFinite(height)) return
-    const bounds = tray?.getBounds()
-    const display = bounds ? screen.getDisplayMatching(bounds) : screen.getPrimaryDisplay()
-    const maxH = Math.min(POPOVER_MAX_HEIGHT, display.workArea.height - 24)
-    const nextH = Math.max(240, Math.min(Math.round(height), maxH))
-    win.setSize(POPOVER_WIDTH, nextH, false)
+    popoverHeight = Math.round(height)
     positionPopover()
   })
 
@@ -534,19 +534,19 @@ function setupIPC() {
     }
   })
 
-  ipcMain.handle('sources:list', async () => {
+  ipcMain.handle('sources:list', async (_event, previews: boolean) => {
     const sources = await desktopCapturer.getSources({
       types: ['screen', 'window'],
-      thumbnailSize: { width: 240, height: 150 },
+      thumbnailSize: previews ? { width: 240, height: 150 } : { width: 0, height: 0 },
       fetchWindowIcons: false,
     })
     return sources
-      .filter(src => src.name !== 'Repro' && src.thumbnail && !src.thumbnail.isEmpty())
+      .filter(src => src.name !== 'Repro' && (!previews || !src.thumbnail.isEmpty()))
       .map(src => ({
         id: src.id,
         name: src.name,
         kind: src.id.startsWith('screen:') ? 'screen' : 'window',
-        thumbnail: src.thumbnail.toDataURL(),
+        thumbnail: previews ? src.thumbnail.toDataURL() : '',
       }))
   })
 
@@ -753,7 +753,7 @@ function setupIPC() {
 function createWindow() {
   win = new BrowserWindow({
     width: POPOVER_WIDTH,
-    height: 460,
+    height: popoverHeight,
     show: false,
     frame: false,
     resizable: false,
@@ -795,9 +795,25 @@ app.on('window-all-closed', () => {
   // Stay resident in the Windows system tray like a background menu bar app.
 })
 
+function startUpdates() {
+  // The ZIP has no NSIS installation to update.
+  if (!app.isPackaged || !existsSync(join(app.getPath('exe'), '..', 'Uninstall Repro.exe'))) return
+  autoUpdater.disableDifferentialDownload = true
+  autoUpdater.disableWebInstaller = true
+  autoUpdater.autoInstallOnAppQuit = true
+  autoUpdater.on('error', error => console.warn('Windows update failed:', error.message))
+  const check = () => {
+    if (state.phase !== 'idle' || quitting) return
+    void autoUpdater.checkForUpdates().then(result => result?.downloadPromise).catch(() => { /* reported by the error listener */ })
+  }
+  setTimeout(check, 30_000).unref()
+  setInterval(check, 6 * 60 * 60 * 1000).unref()
+}
+
 app.whenReady().then(async () => {
   setupIPC()
   createWindow()
+  startUpdates()
   tray = new Tray(trayImage(false))
   tray.setToolTip('Repro — Click to record')
   tray.on('click', togglePopover)

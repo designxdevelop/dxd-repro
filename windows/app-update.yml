@@ -1,0 +1,5 @@
+provider: generic
+url: https://designxdevelop.com/repro/downloads/
+updaterCacheDirName: repro-windows-updater
+publisherName:
+  - "CN=Design X Develop LLC, O=Design X Develop LLC, L=Fort Worth, S=Texas, C=US"

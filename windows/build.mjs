@@ -82,7 +82,7 @@ await Promise.all([
     target: 'node22',
     format: 'cjs',
     outExtension: { '.js': '.cjs' },
-    external: ['electron'],
+    external: ['electron', 'electron-updater'],
   }),
   build({
     absWorkingDir: root,
