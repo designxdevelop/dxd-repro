@@ -1,6 +1,12 @@
 name: Release Repro
 
 on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Retry an existing release tag from main after a CI fix
+        type: string
+        required: true
   push:
     tags: ['v*']
 
@@ -25,11 +31,21 @@ jobs:
         with:
           node-version: '24'
       - id: version
+        env:
+          RETRY_TAG: ${{ inputs.tag }}
         run: |
           git merge-base --is-ancestor HEAD origin/main
           version=$(node -p 'require("./package.json").version')
           [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$ ]]
-          test "$GITHUB_REF_NAME" = "v$version"
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            test "$GITHUB_REF" = refs/heads/main
+            test "$RETRY_TAG" = "v$version"
+            git merge-base --is-ancestor "refs/tags/v$version" HEAD
+            # Never publish changed product code under a previous version.
+            git diff --exit-code "refs/tags/v$version" HEAD -- . ':!.github/workflows/' ':!macos/Tests/' ':!docs/releasing.md' ':!scripts/notarize-mac.sh' ':!scripts/publish-release.mjs'
+          else
+            test "$GITHUB_REF_NAME" = "v$version"
+          fi
           test "$(node -p 'require("./windows/package.json").version')" = "$version"
           grep -Fq "versionName = \"$version\"" android/app/build.gradle.kts
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -120,9 +136,12 @@ jobs:
     needs: [check, windows, platforms, mac]
     runs-on: ubuntu-latest
     timeout-minutes: 40
+    env:
+      REPRO_RELEASE_TAG: v${{ needs.check.outputs.version }}
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:

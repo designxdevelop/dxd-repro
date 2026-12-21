@@ -75,18 +75,12 @@ jobs:
         env:
           REPRO_VERSION: ${{ inputs.version }}
         run: |
-          unset DEVELOPER_DIR
-          while read -r app; do
+          # Simulator builds have a fallback when the SDK lacks iOS ScreenCaptureKit.
+          # Prefer Xcode 27 when installed, otherwise use the runner's stable SDK.
+          for app in /Applications/Xcode_27*.app; do
             [[ -d "$app" && "$app" != *beta* ]] || continue
-            if [[ "$(DEVELOPER_DIR="$app/Contents/Developer" xcodebuild -version)" == "Xcode 27."* ]]; then
-              export DEVELOPER_DIR="$app/Contents/Developer"
-              break
-            fi
-          done < <(printf '%s\n' /Applications/Xcode_27*.app /Applications/Xcode.app | sort -Vr)
-          if [[ -z "${DEVELOPER_DIR:-}" ]]; then
-            echo "::error::The iOS Simulator build needs Xcode 27. Select a runner image that includes it."
-            exit 1
-          fi
+            export DEVELOPER_DIR="$app/Contents/Developer"
+          done
           xcodebuild -version
           node scripts/build-ios-simulator.mjs
       - uses: actions/upload-artifact@v4

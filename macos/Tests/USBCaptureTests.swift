@@ -1,5 +1,6 @@
 import AVFoundation
 import Testing
+import VideoToolbox
 @testable import Repro
 
 private struct USBFixture {
@@ -38,11 +39,13 @@ private struct USBFixture {
         let writer = try AVAssetWriter(outputURL: screen, fileType: .mp4)
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
             AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 64, AVVideoHeightKey: 96,
+            AVVideoEncoderSpecificationKey: [kVTVideoEncoderSpecification_EnableHardwareAcceleratedVideoEncoder as String: false],
         ])
         let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: nil)
         writer.add(input)
         try #require(writer.startWriting())
         writer.startSession(atSourceTime: .zero)
+        let deadline = ContinuousClock.now + .seconds(8)
         for index in 0..<3 {
             var frame: CVPixelBuffer?
             let result = CVPixelBufferCreate(nil, 64, 96, kCVPixelFormatType_32BGRA, nil, &frame)
@@ -52,6 +55,13 @@ private struct USBFixture {
             let base = try #require(CVPixelBufferGetBaseAddress(pixel))
             memset(base, Int32(70 * index), CVPixelBufferGetDataSize(pixel))
             CVPixelBufferUnlockBaseAddress(pixel, [])
+            while !input.isReadyForMoreMediaData {
+                if let error = writer.error { throw error }
+                guard writer.status == .writing, .now < deadline else {
+                    throw CaptureError("USB fixture encoder did not become ready.")
+                }
+                try await Task.sleep(for: .milliseconds(10))
+            }
             try #require(adaptor.append(pixel, withPresentationTime: CMTime(value: Int64(index), timescale: 2)))
         }
         writer.endSession(atSourceTime: CMTime(value: 3, timescale: 2))

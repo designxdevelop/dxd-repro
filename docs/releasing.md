@@ -8,7 +8,7 @@ npm run release -- 0.1.5
 
 Append `--dry-run` to check the proposed version, manifests, branch, remote and tag without writing anything. The real command bumps the root and Windows manifests and lockfiles, updates Android's version name and increments its version code, commits those files and atomically pushes main and the annotated tag. It returns after Git accepts the push. Follow [Release Repro](https://github.com/designxdevelop/dxd-repro/actions/workflows/release.yml) for the publishing result.
 
-A push to main runs tests. A matching stable `v*` tag on main starts the release. No GitHub Release entry is needed. The workflow checks configuration before building, signs the Windows installer and Android APK, signs and notarizes the Apple silicon Mac app, and builds Web and iOS Simulator ZIPs. The Simulator build requires an Xcode 27 installation on the macOS runner. It cannot be installed on an iPhone.
+A push to main runs tests. A matching stable `v*` tag on main starts the release. No GitHub Release entry is needed. The workflow checks configuration before building, signs the Windows installer and Android APK, signs and notarizes the Apple silicon Mac app, and builds Web and iOS Simulator ZIPs. The Simulator build prefers Xcode 27 and can use the runner’s default SDK for the simulator-only import path. It cannot be installed on an iPhone.
 
 ## One-time setup
 
@@ -46,3 +46,5 @@ The workflow verifies the desktop feeds against the final signed files and check
 Windows installer users on 0.1.4 or later can receive updates. Portable Windows and older Mac users must install an updater-enabled build manually once. Web, Android and iOS Simulator downloads remain manual.
 
 If a job fails, inspect its log and rerun failed jobs with the original artifacts. New signing timestamps change the files. Never replace an existing version with different bytes. If a rebuild conflicts with published files, use a higher version. A failed atomic push leaves the local release commit and tag intact. Check remote refs before retrying the push printed by the command.
+
+If CI itself needs a fix before uploading any files, run Release Repro manually from main with the original tag. The retry rejects product changes and publishes the original tagged source archive.

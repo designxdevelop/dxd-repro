@@ -30,4 +30,4 @@ xcrun stapler validate "$app"
 codesign --verify --deep --strict "$app"
 spctl --assess --type execute "$app"
 mkdir -p artifacts/distribution
-ditto -c -k --keepParent --norsrc "$app" "artifacts/distribution/Repro-${GITHUB_REF_NAME#v}-macOS-arm64.zip"
+ditto -c -k --keepParent --norsrc "$app" "artifacts/distribution/Repro-$(node -p 'require("./package.json").version')-macOS-arm64.zip"
