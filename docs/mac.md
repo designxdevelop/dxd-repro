@@ -54,3 +54,7 @@ open artifacts/Repro.app
 ```
 
 The build creates `Repro.app` and an architecture-specific zip in `artifacts/`. It includes Node, the web app, the server, the plugin and notices. The build is ad hoc signed for local use. Public distribution requires a separate signing and notarization process. Move the app to its intended location before installing the plugin, which records the path to the bundled runtime.
+
+## Automatic updates
+
+The signed distribution uses Sparkle. Install the first Sparkle-enabled build in Applications manually. It checks for updates automatically and defers relaunch while recording, processing or running background jobs. Existing Mac builds without Sparkle cannot discover that first update. Local builds without a public key leave the updater off. See the [release guide](releasing.md) for signing and publication.

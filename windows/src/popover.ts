@@ -240,7 +240,11 @@ function render(s: DesktopBridgeState) {
     const count = s.markers.length
     el('mark-count').textContent = count === 1 ? '1 mark' : `${count} marks`
     el<HTMLButtonElement>('mark-btn').disabled = count >= 100
-    el('shortcut-hint').textContent = s.shortcutsActive ? 'Ctrl+Shift+M Mark · Ctrl+Shift+R Stop' : ''
+    el('hide-btn').textContent = s.shortcuts.toggle ? 'Hide (Ctrl+Shift+H)' : 'Hide'
+    el('shortcut-hint').textContent = [
+      s.shortcuts.mark && 'Ctrl+Shift+M Mark',
+      s.shortcuts.stop ? 'Ctrl+Shift+R Stop' : 'Right-click Repro in the tray to stop',
+    ].filter(Boolean).join(' · ')
   }
 
   const footer = el('footer')
@@ -511,6 +515,7 @@ el('transcription-link').addEventListener('click', () => { void desktop.openWeb(
 el('outbox-folder-btn').addEventListener('click', () => { void desktop.openRecordingsFolder() })
 el('library-btn').addEventListener('click', () => { void desktop.openWeb('', { view: 'library' }) })
 
+el('hide-btn').addEventListener('click', () => { void desktop.hide() })
 el('mark-btn').addEventListener('click', markMoment)
 el('marker-input').addEventListener('keydown', event => {
   if (event.key === 'Enter') markMoment()

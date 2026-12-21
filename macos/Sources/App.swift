@@ -1,6 +1,7 @@
 import AppKit
 import Carbon.HIToolbox
 import SwiftUI
+import Sparkle
 import ReproVisuals
 
 @main
@@ -15,7 +16,8 @@ struct ReproApp {
 }
 
 @MainActor
-private final class MenuDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
+private final class MenuDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, SPUUpdaterDelegate {
+    private var updates: SPUStandardUpdaterController?
     private let model = Recorder()
     private let panel = NSPopover()
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -53,6 +55,13 @@ private final class MenuDelegate: NSObject, NSApplicationDelegate, NSPopoverDele
             }
         }
         show()
+        if Bundle.main.object(forInfoDictionaryKey: "SUPublicEDKey") != nil {
+            updates = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: self, userDriverDelegate: nil)
+        }
+    }
+
+    func updaterShouldRelaunchApplication(_ updater: SPUUpdater) -> Bool {
+        !model.working && !model.hasActiveBackgroundWork
     }
 
     // Launch Services can deliver a URL before the popover is wired up. The model

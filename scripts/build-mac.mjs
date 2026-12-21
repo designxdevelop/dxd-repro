@@ -21,6 +21,17 @@ if (release && !identity.startsWith('Developer ID Application:') && !identity.st
   throw new Error('Set REPRO_SIGN_IDENTITY to an Apple Development identity for cloud export, or Developer ID Application for local signing.')
 }
 const distributed = identity.startsWith('Developer ID Application:')
+const publicKey = process.env.SPARKLE_PUBLIC_KEY?.trim()
+if (release || publicKey) {
+  const bytes = Buffer.from(publicKey || '', 'base64')
+  if (bytes.length !== 32 || bytes.toString('base64') !== publicKey) {
+    throw new Error('Set SPARKLE_PUBLIC_KEY to the base64 Ed25519 public key from Sparkle generate_keys.')
+  }
+}
+const { version } = JSON.parse(await readFile('package.json', 'utf8'))
+if (!/^\d+\.\d{1,3}\.\d{1,3}$/.test(version)) throw new Error('Invalid macOS release version')
+const [major, minor, patch] = version.split('.').map(Number)
+const buildNumber = major * 1_000_000 + minor * 1_000 + patch
 const root = resolve('artifacts', release ? 'mac-export' : process.argv.includes('--stage') ? 'mac-staging' : '.')
 await mkdir(root, { recursive: true })
 const staging = await mkdtemp(join(root, '.build-'))
@@ -45,12 +56,23 @@ try {
   run('swift', swift)
   const bin = run('swift', [...swift, '--show-bin-path'])
   await mkdir(iconset)
-  await Promise.all(['MacOS', 'Helpers', 'Resources/Workspace'].map(p => mkdir(join(contents, p), { recursive: true })))
-  await cp('macos/Info.plist', join(contents, 'Info.plist'))
+  await Promise.all(['MacOS', 'Helpers', 'Frameworks', 'Resources/Workspace'].map(p => mkdir(join(contents, p), { recursive: true })))
+  const plist = join(contents, 'Info.plist')
+  await cp('macos/Info.plist', plist)
+  run('plutil', ['-insert', 'CFBundleShortVersionString', '-string', version, plist])
+  run('plutil', ['-insert', 'CFBundleVersion', '-string', String(buildNumber), plist])
+  if (publicKey) run('plutil', ['-insert', 'SUPublicEDKey', '-string', publicKey, plist])
+  const framework = join(contents, 'Frameworks/Sparkle.framework')
+  run('ditto', [join(bin, 'Sparkle.framework'), framework])
+  for (const component of ['XPCServices/Downloader.xpc', 'XPCServices/Installer.xpc', 'Autoupdate', 'Updater.app']) {
+    sign(join(framework, 'Versions/B', component))
+  }
+  sign(framework)
   const executable = join(contents, 'MacOS/Repro')
   run('/usr/bin/strip', ['-S', '-o', executable, join(bin, 'Repro')])
   await cp(process.execPath, helper)
   await bundleWorkspace(workspace, join(resources, 'Licenses'), { mac: true })
+  await cp('macos/.build/artifacts/sparkle/Sparkle/LICENSE', join(resources, 'Licenses/Sparkle.txt'))
   if (withMedia) {
     for (const tool of ['ffmpeg', 'ffprobe']) {
       const file = join(contents, 'Helpers', tool)

@@ -8,7 +8,8 @@ Repro runs on **Windows 10 and Windows 11 (x64)** via a system tray app that bun
 2. Open **Settings** (gear icon) to enable speech transcription (`pip install openai-whisper` + **Download Whisper model**, or add an OpenAI API key) and set Codex CLI options.
 3. Choose **Connect repo** to pick a trusted Git working tree folder, or pick **Screen or window** / **Android via USB** right from the tray.
 4. During screen recording, Repro captures your selected display/window, optional **PC microphone**, and optional **System audio** (WASAPI loopback).
-   - Press `Ctrl+Shift+M` to mark a moment and `Ctrl+Shift+R` to stop.
+   - Click **Hide** to keep recording without the controls. Click the Repro tray icon or press `Ctrl+Shift+H` to show or hide them.
+   - Press `Ctrl+Shift+M` to mark a moment and `Ctrl+Shift+R` to stop, even when hidden. If a shortcut is unavailable, right-click Repro in the tray and choose **Mark moment** or **Stop recording**.
 5. **Android via USB** downloads Genymobile's checksum-pinned Windows `scrcpy` + `adb` tools into `%LOCALAPPDATA%\Repro\Tools`.
    - *iPhone/iPad note:* Windows has no native USB screen capture driver equivalent to macOS CoreMediaIO, so iPhone capture on Windows uses **Settings → Pair phone (beta)** over Wi-Fi.
 
@@ -58,7 +59,7 @@ GitHub Actions (`.github/workflows/windows.yml`) builds, tests, and packages the
    - **Scenario:** *GitHub Actions deploying Azure resources*
    - **Organization:** `designxdevelop`
    - **Repository:** `dxd-repro`
-   - **Entity type:** **Branch** (`main`) — add a second credential for **Tag** (`v*`) if publishing tagged releases, or use **Environment**.
+   - **Entity type:** **Environment** (`windows-release`). Keep any existing branch credential until the new environment has been tested.
 4. Return to the **Artifact Signing Account** → **Access control (IAM)** → **Add role assignment**:
    - Assign **Artifact Signing Certificate Profile Signer** to `github-dxd-repro-signing`.
 
@@ -76,4 +77,4 @@ In `designxdevelop/dxd-repro` → **Settings → Secrets and variables → Actio
 - `AZURE_SIGNING_ACCOUNT` — your Artifact Signing Account name (e.g. `dxd-signing`)
 - `AZURE_SIGNING_PROFILE` — your Public Trust Certificate Profile name (e.g. `repro-public`)
 
-Once those variables are set, pushing to `main` or re-running the **Windows Build & Sign** workflow automatically produces Authenticode-signed installers.
+Pushes to `main` run tests. Use **Windows Build & Sign** manually for a signed artifact, or follow the [release guide](releasing.md) to publish all platforms.

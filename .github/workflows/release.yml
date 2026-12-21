@@ -1,0 +1,164 @@
+name: Release Repro
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: repro-production
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - id: version
+        run: |
+          git merge-base --is-ancestor HEAD origin/main
+          version=$(node -p 'require("./package.json").version')
+          [[ "$version" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]{0,2})\.(0|[1-9][0-9]{0,2})$ ]]
+          test "$GITHUB_REF_NAME" = "v$version"
+          test "$(node -p 'require("./windows/package.json").version')" = "$version"
+          grep -Fq "versionName = \"$version\"" android/app/build.gradle.kts
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - name: Check release configuration
+        env:
+          NEED_AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID != '' }}
+          NEED_AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID != '' }}
+          NEED_AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID != '' }}
+          NEED_REPRO_ANDROID_KEYSTORE_BASE64: ${{ secrets.REPRO_ANDROID_KEYSTORE_BASE64 != '' }}
+          NEED_REPRO_ANDROID_KEY_ALIAS: ${{ secrets.REPRO_ANDROID_KEY_ALIAS != '' }}
+          NEED_REPRO_ANDROID_STORE_PASSWORD: ${{ secrets.REPRO_ANDROID_STORE_PASSWORD != '' }}
+          NEED_MAC_CERTIFICATE_BASE64: ${{ secrets.MAC_CERTIFICATE_BASE64 != '' }}
+          NEED_MAC_CERTIFICATE_PASSWORD: ${{ secrets.MAC_CERTIFICATE_PASSWORD != '' }}
+          NEED_ASC_KEY_BASE64: ${{ secrets.ASC_KEY_BASE64 != '' }}
+          NEED_ASC_KEY_ID: ${{ secrets.ASC_KEY_ID != '' }}
+          NEED_ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID != '' }}
+          NEED_SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY != '' }}
+          NEED_REPRO_SITE_SSH_KEY: ${{ secrets.REPRO_SITE_SSH_KEY != '' }}
+          NEED_R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID != '' }}
+          NEED_R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY != '' }}
+          NEED_AZURE_SIGNING_ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT != '' }}
+          NEED_AZURE_SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT != '' }}
+          NEED_AZURE_SIGNING_PROFILE: ${{ vars.AZURE_SIGNING_PROFILE != '' }}
+          NEED_REPRO_ANDROID_CERT_SHA256: ${{ vars.REPRO_ANDROID_CERT_SHA256 != '' }}
+          NEED_SPARKLE_PUBLIC_KEY: ${{ vars.SPARKLE_PUBLIC_KEY != '' }}
+        run: |
+          missing=$(env | sed -n 's/^NEED_\(.*\)=false$/\1/p')
+          if [[ -n "$missing" ]]; then
+            printf 'Missing release settings\n%s\n' "$missing"
+            exit 1
+          fi
+      - run: node --test scripts/test-release*.mjs
+
+  windows:
+    needs: check
+    permissions:
+      contents: read
+      id-token: write
+    uses: ./.github/workflows/windows.yml
+    secrets: inherit
+
+  platforms:
+    needs: check
+    uses: ./.github/workflows/build-platforms.yml
+    with:
+      version: ${{ needs.check.outputs.version }}
+    secrets:
+      REPRO_ANDROID_KEYSTORE_BASE64: ${{ secrets.REPRO_ANDROID_KEYSTORE_BASE64 }}
+      REPRO_ANDROID_KEY_ALIAS: ${{ secrets.REPRO_ANDROID_KEY_ALIAS }}
+      REPRO_ANDROID_STORE_PASSWORD: ${{ secrets.REPRO_ANDROID_STORE_PASSWORD }}
+      REPRO_ANDROID_KEY_PASSWORD: ${{ secrets.REPRO_ANDROID_KEY_PASSWORD }}
+
+  mac:
+    needs: check
+    runs-on: macos-26
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci
+      - run: npm run mac:test
+      - run: npm run mac:media
+      - name: Sign, notarize and staple
+        env:
+          MAC_CERTIFICATE_BASE64: ${{ secrets.MAC_CERTIFICATE_BASE64 }}
+          MAC_CERTIFICATE_PASSWORD: ${{ secrets.MAC_CERTIFICATE_PASSWORD }}
+          ASC_KEY_BASE64: ${{ secrets.ASC_KEY_BASE64 }}
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          SPARKLE_PUBLIC_KEY: ${{ vars.SPARKLE_PUBLIC_KEY }}
+        run: bash scripts/notarize-mac.sh
+      - name: Sign the stapled archive and generate the appcast
+        env:
+          SPARKLE_PUBLIC_KEY: ${{ vars.SPARKLE_PUBLIC_KEY }}
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: node scripts/appcast.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-mac
+          path: artifacts/distribution/
+          if-no-files-found: error
+
+  publish:
+    needs: [check, windows, platforms, mac]
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: release-*
+          path: artifacts/distribution
+          merge-multiple: true
+      - uses: actions/checkout@v4
+        with:
+          repository: designxdevelop/dxd-2026
+          ref: main
+          path: site
+          ssh-key: ${{ secrets.REPRO_SITE_SSH_KEY }}
+      - run: node scripts/publish-release.mjs prepare
+        env:
+          SPARKLE_PUBLIC_KEY: ${{ vars.SPARKLE_PUBLIC_KEY }}
+      - name: Verify website
+        working-directory: site
+        env:
+          CLOUDFLARE_BUILD: '1'
+          AGENT_SKILLS_USE_SNAPSHOT: '1'
+          PUBLIC_FIMO_ENABLE_ANALYTICS: 'true'
+        run: |
+          npm ci --no-audit --no-fund
+          dir=$(mktemp -d)
+          curl -fsSL --retry 3 -o "$dir/lint.tar.gz" https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+          echo "8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  $dir/lint.tar.gz" | sha256sum --check
+          tar -C "$dir" -xzf "$dir/lint.tar.gz" actionlint
+          ACTIONLINT_BIN="$dir/actionlint" npm run verify
+      - name: Publish downloads, deploy the site and verify both feeds
+        env:
+          SPARKLE_PUBLIC_KEY: ${{ vars.SPARKLE_PUBLIC_KEY }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+        run: node scripts/publish-release.mjs publish

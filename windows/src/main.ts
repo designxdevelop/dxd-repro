@@ -81,7 +81,7 @@ const state: DesktopBridgeState = {
   installingTools: false,
   pending: outbox.pending(),
   screenRequested: false,
-  shortcutsActive: false,
+  shortcuts: { mark: false, stop: false, toggle: false },
   notice: null,
   error: null,
 }
@@ -182,15 +182,15 @@ function formatElapsed(seconds: number): string {
 
 function setRecordingShortcuts(enabled: boolean) {
   globalShortcut.unregisterAll()
-  state.shortcutsActive = false
+  state.shortcuts = { mark: false, stop: false, toggle: false }
   if (!enabled) return
-  const markOk = globalShortcut.register('CommandOrControl+Shift+M', () => {
+  state.shortcuts.mark = globalShortcut.register('CommandOrControl+Shift+M', () => {
     win?.webContents.send('capture:shortcut', 'mark')
   })
-  const stopOk = globalShortcut.register('CommandOrControl+Shift+R', () => {
+  state.shortcuts.stop = globalShortcut.register('CommandOrControl+Shift+R', () => {
     win?.webContents.send('capture:shortcut', 'stop')
   })
-  state.shortcutsActive = markOk && stopOk
+  state.shortcuts.toggle = globalShortcut.register('CommandOrControl+Shift+H', togglePopover)
 }
 
 async function refreshWorkspace() {
@@ -285,7 +285,7 @@ function togglePopover() {
   if (!win) return
   if (win.isVisible()) {
     win.hide()
-  } else if (Date.now() - lastBlurAt < 180) {
+  } else if (state.phase === 'idle' && Date.now() - lastBlurAt < 180) {
     return
   } else {
     showPopover()
@@ -298,8 +298,8 @@ function buildContextMenu() {
     { label: win?.isVisible() ? 'Hide Repro' : 'Open Repro', click: () => (win?.isVisible() ? win.hide() : showPopover()) },
     ...(rec
       ? [
-          { label: 'Mark moment (Ctrl+Shift+M)', click: () => win?.webContents.send('capture:shortcut', 'mark') },
-          { label: 'Stop recording (Ctrl+Shift+R)', click: () => win?.webContents.send('capture:shortcut', 'stop') },
+          { label: state.shortcuts.mark ? 'Mark moment (Ctrl+Shift+M)' : 'Mark moment', click: () => win?.webContents.send('capture:shortcut', 'mark') },
+          { label: state.shortcuts.stop ? 'Stop recording (Ctrl+Shift+R)' : 'Stop recording', click: () => win?.webContents.send('capture:shortcut', 'stop') },
         ]
       : [
           { label: 'Open library', enabled: Boolean(state.workspace), click: () => openExternalPath('', { view: 'library' }) },

@@ -89,7 +89,7 @@ export interface DesktopBridgeState {
   installingTools: boolean
   pending: OfflineTake[]
   screenRequested: boolean
-  shortcutsActive: boolean
+  shortcuts: { mark: boolean; stop: boolean; toggle: boolean }
   notice: string | null
   error: string | null
 }

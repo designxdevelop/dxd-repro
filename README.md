@@ -66,3 +66,7 @@ Use [the environment template](.env.example) for optional env overrides. The des
 ## Contribute
 
 Read the [test guide](CONTRIBUTING.md), [privacy and security notes](SECURITY.md), and [sample credits](docs/sample.md). Repro source is available under the [MIT license](LICENSE). Dependencies, toolchains, and optional services retain their own terms.
+
+## Releasing
+
+After [one-time signing and hosting setup](docs/releasing.md), run `npm run release -- 0.1.5` from clean, current `main`, substituting the next version. Append `--dry-run` to check the version and Git state without making changes.

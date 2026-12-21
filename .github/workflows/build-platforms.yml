@@ -1,0 +1,118 @@
+name: Build Android, iOS Simulator and Web
+
+on:
+  workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
+    secrets:
+      REPRO_ANDROID_KEYSTORE_BASE64:
+        required: true
+      REPRO_ANDROID_KEY_ALIAS:
+        required: true
+      REPRO_ANDROID_STORE_PASSWORD:
+        required: true
+      REPRO_ANDROID_KEY_PASSWORD:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install Android SDK packages
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36.1" "build-tools;36.1.0"'
+      - name: Build and test before loading signing credentials
+        working-directory: android
+        run: |
+          ./gradlew :app:assembleRelease :app:assembleDebug :app:testDebugUnitTest
+          node check-signing.mjs
+      - name: Sign APK and verify the pinned certificate
+        env:
+          REPRO_ANDROID_KEYSTORE_BASE64: ${{ secrets.REPRO_ANDROID_KEYSTORE_BASE64 }}
+          REPRO_ANDROID_KEY_ALIAS: ${{ secrets.REPRO_ANDROID_KEY_ALIAS }}
+          REPRO_ANDROID_STORE_PASSWORD: ${{ secrets.REPRO_ANDROID_STORE_PASSWORD }}
+          REPRO_ANDROID_KEY_PASSWORD: ${{ secrets.REPRO_ANDROID_KEY_PASSWORD }}
+          REPRO_ANDROID_CERT_SHA256: ${{ vars.REPRO_ANDROID_CERT_SHA256 }}
+        run: |
+          umask 077
+          export REPRO_ANDROID_KEYSTORE="$RUNNER_TEMP/repro.jks"
+          trap 'rm -f "$REPRO_ANDROID_KEYSTORE"' EXIT
+          printf '%s' "$REPRO_ANDROID_KEYSTORE_BASE64" | base64 --decode > "$REPRO_ANDROID_KEYSTORE"
+          unset REPRO_ANDROID_KEYSTORE_BASE64
+          node scripts/release-android.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-android
+          path: artifacts/releases/Repro-${{ inputs.version }}-Android.apk
+          if-no-files-found: error
+
+  ios:
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - name: Build and verify both simulator architectures
+        env:
+          REPRO_VERSION: ${{ inputs.version }}
+        run: |
+          unset DEVELOPER_DIR
+          while read -r app; do
+            [[ -d "$app" && "$app" != *beta* ]] || continue
+            if [[ "$(DEVELOPER_DIR="$app/Contents/Developer" xcodebuild -version)" == "Xcode 27."* ]]; then
+              export DEVELOPER_DIR="$app/Contents/Developer"
+              break
+            fi
+          done < <(printf '%s\n' /Applications/Xcode_27*.app /Applications/Xcode.app | sort -Vr)
+          if [[ -z "${DEVELOPER_DIR:-}" ]]; then
+            echo "::error::The iOS Simulator build needs Xcode 27. Select a runner image that includes it."
+            exit 1
+          fi
+          xcodebuild -version
+          node scripts/build-ios-simulator.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-ios
+          path: artifacts/releases/Repro-${{ inputs.version }}-iOS-Simulator.zip
+          if-no-files-found: error
+
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Install media tools for the archive test
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - run: npm ci
+      - run: npm run web:build
+      - run: node --test scripts/test-web-bundle.mjs
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-web
+          path: artifacts/releases/Repro-${{ inputs.version }}-Web.zip
+          if-no-files-found: error
