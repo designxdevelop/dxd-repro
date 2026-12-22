@@ -73,6 +73,26 @@ private let validLink = "repro://pair?v=1&origin=https%3A%2F%2F192.168.4.21%3A43
     #expect(throws: ReproError.self) { try Target(project: "X", destination: .draft, apply: true, astra: false).validate() }
 }
 
+@Test func explainsCloudProcessingBeforeSendingToEachDestination() {
+    let draft = Target(project: "Cart", destination: .draft, apply: false, astra: false)
+    let shared = Target(project: "Cart", destination: .mcp, apply: false, astra: false)
+    let review = Target(project: "Cart", destination: .codex, apply: false, astra: false)
+    let edits = Target(project: "Cart", destination: .codex, apply: true, astra: true)
+
+    for target in [draft, shared, review, edits] {
+        #expect(target.impact.contains("cloud transcription"))
+        #expect(target.impact.contains("audio to OpenAI"))
+        #expect(target.impact.contains("Astra") == target.astra)
+    }
+    #expect(draft.impact.contains("private draft"))
+    #expect(shared.impact.contains("their AI providers"))
+    #expect(review.impact.contains("read-only"))
+    #expect(edits.impact.contains("paid review"))
+    for target in [review, edits] {
+        #expect(target.impact.contains("frames, notes, transcripts and code to its AI provider"))
+    }
+}
+
 @Test func preventsInvalidLengthsTimesAndHeaderOverflow() throws {
     #expect("🎬🎬".limited(to: 3) == "🎬")
     #expect("🎬🎬".limited(to: 4) == "🎬🎬")

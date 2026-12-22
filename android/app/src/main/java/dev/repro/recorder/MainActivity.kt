@@ -7,6 +7,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.media.projection.MediaProjectionManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.text.InputFilter
@@ -231,7 +232,7 @@ class MainActivity : ComponentActivity() {
     internal fun confirmSend(clip: Clip) {
         val paired = connection ?: return pairingDialog()
         val dest = paired.target
-        ask(dest.action + "?", "Send the video and notes to ${dest.project} at ${paired.endpoint.origin}?\n\n${dest.explanation}",
+        ask(dest.action + "?", "Send the video, any narration, title, notes and markers to ${dest.project} at ${paired.endpoint.origin}?\n\n${dest.explanation}",
             dest.action) {
             launchTask(RecorderService.action(this, RecorderService.SEND)
                 .putExtra(RecorderService.BINDING, paired.binding())
@@ -242,6 +243,11 @@ class MainActivity : ComponentActivity() {
     private fun help() {
         dialog = AlertDialog.Builder(this).setTitle("Record a walkthrough")
             .setMessage("Turn on the mic to narrate. Tap Start recording, approve Android’s screen sharing prompt, then switch to the app you want to show.\n\nUse the recording notification to add markers or stop. You can also return to Repro to stop.\n\nClips stay on this device until you export, share or send them. Each recording can last up to 30 minutes or 1 GiB.")
+            .setNeutralButton("Privacy policy") { _, _ ->
+                val policy = Uri.parse("https://designxdevelop.com/repro/privacy/")
+                runCatching { startActivity(Intent(Intent.ACTION_VIEW, policy)) }
+                    .onFailure { message("Open $policy in a browser.") }
+            }
             .setPositiveButton("Got it", null).show()
     }
 
@@ -308,7 +314,7 @@ class MainActivity : ComponentActivity() {
                 } else if (index == 0) saveAuto(paired, false)
                 else {
                     val target = paired.target
-                    ask("Send every new recording?", "On Stop, Repro will send each new video and its narration to ${target.project} at ${paired.endpoint.origin}. A copy stays on this device.\n\n${target.explanation}",
+                    ask("Send every new recording?", "When you stop recording, Repro will send each new video, any narration, title, notes and markers to ${target.project} at ${paired.endpoint.origin}. A copy stays on this device.\n\n${target.explanation}",
                         "Enable automatic send") { saveAuto(paired, true) }
                 }
             }.setNegativeButton("Cancel", null).show()

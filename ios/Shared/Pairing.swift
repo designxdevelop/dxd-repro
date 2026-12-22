@@ -80,13 +80,15 @@ struct Target: Codable, Equatable, Sendable {
 
     var impact: String {
         let detail = switch destination {
-        case .draft: "Your video will be saved as a private draft in this workspace."
-        case .mcp: "Agents connected to this project can read the video and your notes."
-        case .codex: apply
-            ? "Codex will start automatically and can edit the connected repository."
-            : "Codex will start a read-only review of the connected repository."
+        case .draft: "The workspace saves your video as a private draft."
+        case .mcp: "Connected agents can share your recording and notes with their AI providers."
+        case .codex: (apply
+            ? "Codex starts automatically and can edit the connected repository."
+            : "Codex starts a read-only review of the connected repository.")
+            + " Codex may send frames, notes, transcripts and code to its AI provider."
         }
-        return detail + (astra ? " Astra can send frames and narration to OpenAI for a paid review." : "")
+        let review = astra ? " Astra sends selected frames and audio to OpenAI for a paid review." : ""
+        return detail + review + " If cloud transcription is enabled, the workspace may send audio to OpenAI."
     }
 
     func validate() throws {

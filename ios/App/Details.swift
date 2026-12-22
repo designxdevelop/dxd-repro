@@ -83,6 +83,9 @@ struct PairingView: View {
                 if let problem = model.pairingError {
                     Section { Text(problem).foregroundStyle(Color.coral) }
                 }
+                Section {
+                    Link("Privacy policy", destination: URL(string: "https://designxdevelop.com/repro/privacy/")!)
+                }
             }
             .scrollContentBackground(.hidden)
             .background(Color.ink)
@@ -277,7 +280,7 @@ struct RecordingDetails: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             if let connection = model.connection {
-                Text("The video, notes and markers will go to \(connection.target.project) at \(connection.origin.absoluteString). " + connection.target.impact)
+                Text("The video, any audio, title, notes and markers will go to \(connection.target.project) at \(connection.origin.absoluteString). " + connection.target.impact)
             }
         }
     }

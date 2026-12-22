@@ -53,6 +53,28 @@ class ProtocolTest {
         assertFalse(connection.toString().contains(connection.token))
     }
 
+    @Test fun sendDisclosuresReflectTheDestinationAndOptionalCloudProcessing() {
+        val draft = Target("Demo", "draft", false, false)
+        val mcp = draft.copy(destination = "mcp")
+        val review = draft.copy(destination = "codex")
+        val edits = review.copy(apply = true, astra = true)
+
+        for (target in listOf(draft, mcp, review, edits)) {
+            assertTrue(target.explanation.contains("cloud transcription"))
+            assertTrue(target.explanation.contains("audio to OpenAI"))
+        }
+        assertTrue(draft.explanation.contains("private draft"))
+        assertFalse(draft.explanation.contains("model provider"))
+        assertTrue(mcp.explanation.contains("Connected agents"))
+        assertTrue(mcp.explanation.contains("model providers"))
+        assertTrue(review.explanation.contains("read-only"))
+        assertTrue(review.explanation.contains("model provider"))
+        assertFalse(review.explanation.contains("Astra review"))
+        assertTrue(edits.explanation.contains("edit files"))
+        assertTrue(edits.explanation.contains("Astra review"))
+        assertTrue(edits.explanation.contains("selected frames and audio to OpenAI"))
+    }
+
     @Test fun mp4RetryIdentityAndMetadataSurviveLibraryRoundtrip() {
         val id = UUID.randomUUID().toString()
         val clip = Clip(id, 1345, 4200, "Forgotten cart", "請看 🛒\n\"reset\"", listOf(Marker(3200, "Marker 1")))

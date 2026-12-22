@@ -87,10 +87,11 @@ internal data class Target(val project: String, val destination: String, val app
     val explanation get() = when (destination) {
         "codex" -> "This starts the Codex CLI in the paired repository. " +
             (if (apply) "Codex can edit files there." else "Codex runs in read-only mode.") +
-            (if (astra) " The full video is also sent to OpenAI for Astra review." else "")
-        "mcp" -> "Connected agents can read this recording and its notes."
+            " Its model provider may receive frames, notes, transcripts and repository context." +
+            (if (astra) " Astra review also sends selected frames and audio to OpenAI." else "")
+        "mcp" -> "Connected agents can read the recording and notes and may send them to their model providers."
         else -> "This creates a private draft in the paired workspace."
-    }
+    } + "\n\nIf cloud transcription is enabled, the workspace may send audio to OpenAI."
 
     fun toJson(): JSONObject = JSONObject().put("project", project).put("destination", destination)
         .put("apply", apply).put("astra", astra)
