@@ -2,6 +2,7 @@ import AppKit
 import ScreenCaptureKit
 import SwiftUI
 import Testing
+import WebKit
 @testable import Repro
 
 @MainActor
@@ -299,6 +300,71 @@ struct RecorderTests {
         #expect(items.contains(URLQueryItem(name: "view", value: "library")))
     }
 
+    @Test func openReproStartsAtTheLibraryThenResumesWithoutNavigating() {
+        let f = Scratch()
+        defer { f.remove() }
+        let model = f.recorder()
+        var opened: [URL] = []
+        var dismissals = 0
+        var resumed = 0
+        model.openWorkspace = { opened.append($0) }
+        model.hidePanel = { dismissals += 1 }
+        #expect(!model.canOpenRepro)
+        model.update(f.workspace(binding: f.id))
+        #expect(model.canOpenRepro && opened.isEmpty && dismissals == 0)
+        model.openRepro()
+        let library = model.runtime.client.browserURL("", project: model.project,
+            query: [URLQueryItem(name: "view", value: "library")])
+        #expect(opened == [library] && dismissals == 1)
+
+        model.resumeWorkspace = { resumed += 1 }
+        model.notes = "Keep this note"
+        model.openRepro()
+        #expect(resumed == 1 && dismissals == 2 && opened == [library])
+        #expect(model.notes == "Keep this note")
+        model.openLibrary()
+        #expect(opened == [library, library] && resumed == 1)
+    }
+
+    @Test func switchingWorkspacesRestoresOnlyTheirOwnDestinations() async throws {
+        let f = Scratch()
+        defer { f.remove() }
+        let model = f.recorder()
+        let app = Repository(id: UUID().uuidString, project: "Product", repo: "/repos/desktop", apply: false)
+        let site = Repository(id: UUID().uuidString, project: "Website", repo: "/repos/site", apply: true)
+        func workspace(_ project: String, siteID: String = site.id) -> Workspace {
+            Workspace(workspaceId: f.id, projects: ["Product", "Website"], repositories: [
+                app, Repository(id: siteID, project: site.project, repo: site.repo, apply: site.apply),
+            ], media: true, astra: false, localAgent: "ready", preferences: .init(
+                workspaceId: f.id, project: project, delivery: ["Product": app.id, "Website": site.id]), recordings: [])
+        }
+        var opened: [URL] = []
+        model.openWorkspace = { opened.append($0) }
+        model.update(workspace("Product"))
+        model.openLibrary()
+        model.open("setup/repository")
+        #expect(opened == [
+            model.runtime.client.browserURL("", project: "Product", query: [URLQueryItem(name: "view", value: "library")]),
+            model.runtime.client.browserURL("setup/repository", project: "Product"),
+        ])
+        #expect(model.requestScreenRecording([screen]))
+        let stale = model.confirmation
+        model.update(workspace("Website"))
+        #expect(model.destinationNotice.contains("site"))
+        let service = SampleCapture()
+        await model.start(using: service, confirmed: stale) { Issue.record("Stale destination"); return false }
+        #expect(service.starts == 0)
+        await model.start(using: service, confirmed: model.confirmation) { true }
+        #expect(model.current?.repositoryId == site.id && model.current?.project == "Website")
+        model.update(workspace("Product"))
+        #expect(model.current?.repositoryId == site.id && model.project == "Website")
+        model.stop(discard: true)
+        model.update(workspace("Website", siteID: UUID().uuidString))
+        #expect(model.delivery == .draft)
+        model.update(workspace("Product"))
+        #expect(model.delivery == .codex && model.binding == app)
+    }
+
     @Test func serverPreferencesSyncWithinMatchingWorkspaceOnly() throws {
         let f = Scratch()
         defer { f.remove() }
@@ -365,6 +431,119 @@ struct RecorderTests {
 }
 
 extension RecorderTests {
+    // Exercise the bundled app with a fresh WebKit store. The window stays
+    // offscreen and uses the same temporary owner session as the menu.
+    private func checkWorkspaceWindow(_ model: Recorder, sample: URL, folder: URL, completedTake: String? = nil) async throws {
+        _ = NSApplication.shared
+        let client = model.runtime.client
+        let workspace = WorkspaceWindow(client: client, dataStore: .nonPersistent())
+        defer { workspace.close() }
+        let view = workspace.webView
+        func waitFor(_ selector: String) async throws {
+            for _ in 0..<120 {
+                let matched = try? await view.callAsyncJavaScript("return !!document.querySelector(selector)",
+                    arguments: ["selector": selector], contentWorld: .page)
+                if matched as? Bool == true { return }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            let notice = try? await view.evaluateJavaScript("document.querySelector('[role=alert]')?.textContent")
+            Issue.record("The bundled workspace did not show \(selector). \(notice as? String ?? "")")
+        }
+        await workspace.navigate(to: client.browserURL("", project: completedTake == nil ? "Other" : "Testing"))
+        try await waitFor("a[href='repro://record/screen']")
+        if let id = completedTake {
+            // Browse the real completed session and its recording in the packaged WebKit window.
+            _ = try await view.evaluateJavaScript("document.querySelector('.library-sections button:last-child').click()")
+            try await waitFor(".session-summary")
+            #expect(try await view.evaluateJavaScript("document.querySelector('.session-summary').textContent") as? String
+                == "A verified local test report.")
+            _ = try await view.evaluateJavaScript("document.querySelector('.row-open').click()")
+            try await waitFor("video.player")
+            #expect(view.url?.path == "/recordings/" + id)
+            _ = try await view.evaluateJavaScript("document.querySelector('.back').click()")
+            try await waitFor(".session-summary")
+            return
+        }
+        #expect(await !workspace.hasPendingWork())
+
+        // Check that the packaged window receives both paths from its native
+        // panel, but never binds them until confirmed.
+        workspace.chooseFolders = { _, multiple in
+            #expect(multiple)
+            return ["/tmp/Example app", "/tmp/Example API"]
+        }
+        _ = try await view.evaluateJavaScript("document.querySelector('.workspace-sidebar .workspace-actions button').click()")
+        try await waitFor(".path-field button")
+        _ = try await view.evaluateJavaScript("document.querySelector('.path-field button').click()")
+        try await waitFor("#repo-path-1")
+        #expect(try await view.evaluateJavaScript("document.querySelector('#repo-path-1').value") as? String == "/tmp/Example API")
+        _ = try await view.evaluateJavaScript("document.querySelector('dialog .actions .quiet').click()")
+        #expect(try await client.fetch().repositories.count == 2)
+
+        // Save a recording and a local recovery blob without presenting panels.
+        func download(_ href: String, named name: String) async throws -> Data {
+            let output = folder.appending(path: name)
+            workspace.chooseDownload = { _, _, type in
+                #expect(type == output.pathExtension)
+                return output
+            }
+            _ = try await view.callAsyncJavaScript("""
+                const link = document.createElement('a')
+                link.href = href || URL.createObjectURL(new Blob(['recovery'], {type: 'video/webm'}))
+                link.download = name
+                link.click()
+                """, arguments: ["href": href, "name": name], contentWorld: .page)
+            for _ in 0..<120 {
+                if !workspace.hasDownloads, FileManager.default.fileExists(atPath: output.path) { break }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            return try Data(contentsOf: output)
+        }
+        let downloaded = try await download("/example.mp4?download=1", named: "sample.mp4")
+        #expect(downloaded == (try Data(contentsOf: sample)))
+        let recovery = try await download("", named: "original.webm")
+        #expect(recovery == Data("recovery".utf8))
+
+        // Switch quickly. The Record link must be inert until the final
+        // workspace selection has been saved, then offer native confirmation.
+        var recordLink: URL?
+        workspace.onRecord = { recordLink = $0 }
+        let blocked = try await view.callAsyncJavaScript("""
+            for (const name of ['Testing', 'Other', 'Testing']) {
+                document.querySelector('.workspace-choice[data-project="' + name + '"]').click()
+                await Promise.resolve()
+            }
+            return !document.querySelector('a.record-button').hasAttribute('href')
+            """, contentWorld: .page) as? Bool
+        #expect(blocked == true)
+        try await waitFor("a[href='repro://record/screen']")
+        _ = try await view.evaluateJavaScript("document.querySelector('a.record-button').click()")
+        for _ in 0..<100 {
+            if recordLink != nil { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        let link = try #require(recordLink)
+        let poll = Task { await model.refresh() }
+        await Task.yield()
+        try #require(model.requestScreenRecording([link]))
+        await model.refreshForScreenRequest()
+        await poll.value
+        #expect(model.project == "Testing" && model.delivery == .codex)
+        #expect(!model.working && model.current == nil)
+
+        if let directory = ProcessInfo.processInfo.environment["REPRO_RENDER_DIR"] {
+            try await Task.sleep(for: .milliseconds(250))
+            let screenshot = try await view.takeSnapshot(configuration: nil)
+            let tiff = try #require(screenshot.tiffRepresentation)
+            let bytes = try #require(NSBitmapImageRep(data: tiff)?.representation(using: .png, properties: [:]))
+            try bytes.write(to: URL(fileURLWithPath: directory).appending(path: "mac-library.png"))
+        }
+
+        await workspace.navigate(to: client.browserURL("setup/repository", project: "Testing"))
+        try await waitFor("dialog[open] form")
+        #expect(await workspace.hasPendingWork())
+    }
+
     /// Run with npm run mac:smoke after mac:build. No developer profile, recordings,
     /// on-device capture, or real model provider are involved.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["REPRO_PACKAGED_TEST"] == "1"))
@@ -372,24 +551,30 @@ extension RecorderTests {
         let f = Scratch()
         defer { f.remove() }
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
-        let resources = root.appending(path: "artifacts/Repro.app/Contents")
+        let app = ProcessInfo.processInfo.environment["REPRO_TEST_APP"].map { URL(fileURLWithPath: $0) }
+            ?? root.appending(path: "artifacts/Repro.app")
+        let resources = app.appending(path: "Contents")
         let sample = resources.appending(path: "Resources/Workspace/dist/example.mp4")
         let executable = f.folder.appending(path: "stand-in")
         let repository = f.folder.appending(path: "Fake project")
-        try FileManager.default.createDirectory(at: repository, withIntermediateDirectories: true)
-        let git = Process()
-        git.executableURL = URL(fileURLWithPath: "/usr/bin/git")
-        git.currentDirectoryURL = repository
-        git.arguments = ["init", "--quiet"]
-        git.environment = ["PATH": "/usr/bin:/bin", "HOME": f.folder.path, "GIT_CONFIG_NOSYSTEM": "1"]
-        try git.run()
-        git.waitUntilExit()
-        try #require(git.terminationStatus == 0)
+        let other = f.folder.appending(path: "Other")
+        for root in [repository, other] {
+            try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+            let git = Process()
+            git.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+            git.currentDirectoryURL = root
+            git.arguments = ["init", "--quiet"]
+            git.environment = ["PATH": "/usr/bin:/bin", "HOME": f.folder.path, "GIT_CONFIG_NOSYSTEM": "1"]
+            try git.run()
+            git.waitUntilExit()
+            try #require(git.terminationStatus == 0)
+        }
+        try Data().write(to: repository.appending(path: ".git/expected-destination"))
         let script = """
         #!/bin/sh
         set -eu
         [ "$1" = exec ]
-        [ -d .git ]
+        [ -f .git/expected-destination ]
         case "$*" in *read-only*--image*) ;; *) exit 1;; esac
         [ -z "${REPRO_PASSWORD:-}" ]
         [ -z "${REPRO_OPENAI_API_KEY:-}" ]
@@ -415,12 +600,24 @@ extension RecorderTests {
         #expect(!ws.astra)
         let (page, _) = try await URLSession.shared.data(from: client.browserURL("setup/devices"))
         #expect(String(decoding: page, as: UTF8.self).contains("Repro"))
-        await model.link(repository, project: "Testing", apply: false, astra: false)
+        var choice = RepositoryChoice(repository)
+        choice.project = "Testing"
+        await model.link([RepositoryChoice(other), choice], apply: true, astra: true)
+        try #require(model.workspace?.repositories.count == 2, Comment(rawValue: model.error ?? "Expected two workspaces"))
+        #expect(model.project == "Other" && model.delivery == .draft)
+        #expect(model.workspace?.repositories.allSatisfy { !$0.apply && $0.astra != true } == true)
+        model.choose(project: "Testing")
+        #expect(model.delivery == .draft)
+        model.choose(delivery: .codex)
+        model.choose(project: "Other")
+        await model.refresh()
+        #expect(model.project == "Other" && model.delivery == .draft)
+        try await checkWorkspaceWindow(model, sample: sample, folder: f.folder)
         try #require(model.delivery == .codex, Comment(rawValue: model.error ?? "No binding"))
         let capture = SampleCapture()
         capture.sample = sample
         model.notes = "Cart should refresh"
-        await model.start(using: capture) { true }
+        await model.start(using: capture, confirmed: model.confirmation) { true }
         model.markerText = "Here"
         model.mark()
         let take = try #require(model.current)
@@ -437,6 +634,7 @@ extension RecorderTests {
         #expect(model.error == nil)
         #expect(model.latest?.id == take.id)
         #expect(model.latest?.summary == "Ready for review")
+        try await checkWorkspaceWindow(model, sample: sample, folder: f.folder, completedTake: take.id)
         #expect(model.pending.isEmpty)
         var duplicate = take
         duplicate.isFinal = true

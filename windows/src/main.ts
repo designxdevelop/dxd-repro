@@ -4,11 +4,9 @@ import {
   desktopCapturer,
   dialog,
   globalShortcut,
-  ipcMain,
   Menu,
   nativeImage,
   screen,
-  session,
   shell,
   Tray,
 } from 'electron'
@@ -19,7 +17,9 @@ import { AndroidSession, findAndroidTools } from './android.ts'
 import { Outbox } from './outbox.ts'
 import { appDataRoot, PrefsStore } from './prefs.ts'
 import { WorkspaceAuthError, WorkspaceRuntime } from './runtime.ts'
-import type { CaptureSource, DeliveryMode, DesktopBridgeState, Marker, OfflineTake, WorkspaceState } from './types.ts'
+import { chooseRepositoryFolders, WorkspaceWindow } from './workspace-window.ts'
+import { savedDelivery } from './workspace.ts'
+import type { CaptureSource, ConnectInput, DeliveryMode, DesktopBridgeState, Marker, OfflineTake, WorkspaceState } from './types.ts'
 
 const POPOVER_WIDTH = 360
 const POPOVER_MAX_HEIGHT = 640
@@ -45,7 +45,8 @@ function resourcesDirectory(): string {
 
 const resourcesDir = resourcesDirectory()
 const supportDir = appDataRoot()
-const runtime = new WorkspaceRuntime({ resourcesDir, supportDir })
+let workspaceWindow: WorkspaceWindow
+const runtime = new WorkspaceRuntime({ resourcesDir, supportDir, cookies: () => workspaceWindow.session.cookies })
 const outbox = new Outbox(supportDir)
 const prefs = new PrefsStore(supportDir)
 
@@ -53,11 +54,12 @@ let tray: Tray | null = null
 let win: BrowserWindow | null = null
 let popoverHeight = 460
 let quitting = false
+let askingToQuit = false
 let preventBlurHide = false
 let lastBlurAt = 0
-let lastPrefsSig: string | null = null
 let pendingDisplayId: string | null = null
 let pendingSystemAudio = false
+let activeScreen: OfflineTake | null = null
 let activeAndroid: { session: AndroidSession; take: OfflineTake; micStream?: WriteStream; micPath?: string } | null = null
 
 const stored = prefs.get()
@@ -110,27 +112,25 @@ function activeBinding() {
 }
 
 function canRunCodex(ws = state.workspace): boolean {
-  const repo = activeBinding()
-  if (!ws || !repo || ws.localAgent !== 'ready') return false
-  return !repo.astra || Boolean(ws.astra)
+  return !!ws && savedDelivery(ws, state.project, activeBinding()?.id) === 'codex'
 }
 
 function restoreDelivery() {
-  if (!state.workspace?.media) {
-    state.delivery = 'draft'
-    return
-  }
   const saved = prefs.delivery(workspaceKey(), state.project)
-  if (saved === 'mcp') {
-    state.delivery = 'mcp'
-    return
-  }
-  const repo = activeBinding()
-  if (canRunCodex() && repo && saved === repo.id) {
-    state.delivery = 'codex'
-    return
-  }
-  state.delivery = 'draft'
+  state.delivery = state.workspace ? savedDelivery(state.workspace, state.project, saved) : 'draft'
+}
+
+function saveSelection(delivery?: Record<string, string>) {
+  const id = state.workspace?.workspaceId
+  if (!id) return
+  const patch = { project: state.project, delivery }
+  prefs.setWorkspace(id, patch)
+  state.notice = null
+  void runtime.savePreferences(patch, id).catch(() => {
+    if (state.workspace?.workspaceId !== id) return
+    state.notice = 'Could not sync your selection. Check the workspace and On stop before recording.'
+    pushState()
+  })
 }
 
 function applyWorkspace(ws: WorkspaceState) {
@@ -139,22 +139,7 @@ function applyWorkspace(ws: WorkspaceState) {
   state.workspaceError = null
   const wsId = ws.workspaceId || 'offline'
   const serverPrefs = ws.preferences?.workspaceId === ws.workspaceId ? ws.preferences : undefined
-  const sig = serverPrefs
-    ? (serverPrefs.project ?? '') + '|' + Object.entries(serverPrefs.delivery ?? {}).sort(([a], [b]) => a.localeCompare(b)).map(([k, v]) => `${k}=${v}`).join(',')
-    : null
-  if (serverPrefs && sig !== lastPrefsSig) {
-    lastPrefsSig = sig
-    if (serverPrefs.project && ws.projects?.includes(serverPrefs.project)) {
-      prefs.setProject(wsId, serverPrefs.project)
-    }
-    if (serverPrefs.delivery) {
-      for (const [proj, val] of Object.entries(serverPrefs.delivery)) {
-        prefs.setDelivery(wsId, proj, val)
-      }
-    }
-  } else if (!serverPrefs) {
-    lastPrefsSig = null
-  }
+  if (serverPrefs) prefs.setWorkspace(wsId, serverPrefs)
   const preferred = prefs.project(wsId)
   const projects = ws.projects ?? ['General']
   state.project = preferred && projects.includes(preferred) ? preferred : projects[0] || 'General'
@@ -269,16 +254,14 @@ function positionPopover() {
   win.setBounds({ x, y, width, height }, false)
 }
 
-function showPopover() {
+function showPopover(refresh = true) {
   if (!win) return
-  if (win.isVisible()) {
-    win.focus()
-    return
+  if (!win.isVisible()) {
+    positionPopover()
+    win.show()
   }
-  positionPopover()
-  win.show()
   win.focus()
-  void refreshWorkspace()
+  if (refresh) void refreshWorkspace()
 }
 
 function togglePopover() {
@@ -295,15 +278,16 @@ function togglePopover() {
 function buildContextMenu() {
   const rec = state.phase === 'recording'
   const items: Electron.MenuItemConstructorOptions[] = [
-    { label: win?.isVisible() ? 'Hide Repro' : 'Open Repro', click: () => (win?.isVisible() ? win.hide() : showPopover()) },
+    { label: 'Open Repro', enabled: state.phase === 'idle' && !!(state.workspace || workspaceWindow.exists), click: openRepro },
+    { label: win?.isVisible() ? 'Hide recorder' : 'Open recorder', click: () => (win?.isVisible() ? win.hide() : showPopover()) },
     ...(rec
       ? [
           { label: state.shortcuts.mark ? 'Mark moment (Ctrl+Shift+M)' : 'Mark moment', click: () => win?.webContents.send('capture:shortcut', 'mark') },
           { label: state.shortcuts.stop ? 'Stop recording (Ctrl+Shift+R)' : 'Stop recording', click: () => win?.webContents.send('capture:shortcut', 'stop') },
         ]
       : [
-          { label: 'Open library', enabled: Boolean(state.workspace), click: () => openExternalPath('', { view: 'library' }) },
-          { label: 'Settings…', enabled: Boolean(state.workspace), click: () => openExternalPath('setup/settings') },
+          { label: 'Open library', enabled: Boolean(state.workspace), click: () => openWorkspace('', { view: 'library' }) },
+          { label: 'Settings…', enabled: Boolean(state.workspace), click: () => openWorkspace('setup/settings') },
         ]),
     { type: 'separator' },
     { label: 'Quit Repro', click: () => { void requestQuit() } },
@@ -311,72 +295,80 @@ function buildContextMenu() {
   return Menu.buildFromTemplate(items)
 }
 
-function openExternalPath(path: string, query?: Record<string, string>) {
-  const target = runtime.browserURL(path, state.project, query)
-  const parsed = new URL(target)
-  if (parsed.origin !== runtime.origin) return
-  win?.hide()
-  void shell.openExternal(parsed.toString())
+function openRepro() {
+  if (state.phase !== 'idle') return
+  // Resume the current review, dialog or session without navigating away from it.
+  if (workspaceWindow.focus()) return win?.hide()
+  return openWorkspace('', { view: 'library' })
 }
 
-function hasActiveBackgroundWork(): boolean {
-  return Boolean(
-    state.workspace?.recordings?.some(row => ['processing', 'in_progress'].includes(row.status) || row.run?.state === 'running' || row.run?.state === 'waiting'),
-  )
+async function openWorkspace(path: string, query?: Record<string, string>) {
+  try {
+    // The taskbar window may have switched projects since the tray was last open.
+    if (!win?.isVisible() && workspaceWindow.exists) await refreshWorkspace()
+    if (!state.workspace || state.phase !== 'idle') return showPopover(false)
+    win?.hide()
+    await workspaceWindow.open(runtime.browserURL(path, state.project, query))
+  } catch {
+    state.error = 'Could not open the workspace. Refresh Repro and try again.'
+    showPopover()
+  }
 }
 
 async function requestQuit() {
-  if (state.phase === 'recording' || state.phase === 'sending') {
-    showPopover()
-    const res = await dialog.showMessageBox(win!, {
-      type: 'question',
-      buttons: ['Cancel', 'Quit anyway'],
-      defaultId: 0,
-      title: 'Recording in progress',
-      message: state.phase === 'recording' ? 'Stop and discard the current recording?' : 'Upload is still finishing.',
-      detail: 'Quitting now interrupts the active capture.',
-    })
-    if (res.response !== 1) return
-  } else if (runtime.managed && hasActiveBackgroundWork()) {
-    preventBlurHide = true
-    try {
-      const res = await dialog.showMessageBox(win!, {
+  if (askingToQuit || quitting || !win) return
+  askingToQuit = true
+  try {
+    // A hidden library or idle tray can have an older snapshot of the worker.
+    const current = runtime.managed ? await runtime.fetchWorkspace().catch(() => state.workspace) : null
+    const working = current?.recordings?.some(row => row.status === 'processing' ||
+      row.transcriptState === 'pending' || row.run?.state === 'running' || row.run?.state === 'waiting')
+    const pending = await workspaceWindow.hasPendingWork()
+    const capturing = state.phase !== 'idle'
+    if (pending || capturing || working || state.notes.trim()) {
+      preventBlurHide = true
+      showPopover(false)
+      const res = await dialog.showMessageBox(win, {
         type: 'question',
         buttons: ['Keep running', 'Quit Repro'],
-        defaultId: 0,
-        title: 'Repro is still processing',
-        message: 'Quit Repro while a recording or agent run is active?',
-        detail: 'Quitting closes the local Repro workspace and interrupts active work.',
+        defaultId: 0, cancelId: 0,
+        title: 'Quit Repro?',
+        message: capturing ? 'Interrupt the current recording or upload?' : 'Quit with unfinished work?',
+        detail: 'Unsaved edits can be lost. Quitting interrupts active transfers and local agent runs.',
       })
       if (res.response !== 1) return
-    } finally {
-      preventBlurHide = false
     }
-  }
-  quitting = true
-  setRecordingShortcuts(false)
-  if (activeAndroid) {
-    await activeAndroid.session.stop(activeAndroid.micPath, true).catch(() => {})
-    activeAndroid = null
-  }
-  runtime.close()
-  app.quit()
-}
-
-function handleDeepLinks(argv: string[]) {
-  if (argv.some(arg => arg === 'repro://record/screen')) {
-    if (state.phase === 'idle' && !state.installingTools) {
-      state.screenRequested = true
-      state.source = 'display'
-      pushState()
+    quitting = true
+    setRecordingShortcuts(false)
+    if (activeAndroid) {
+      await activeAndroid.session.stop(activeAndroid.micPath, true).catch(() => {})
+      activeAndroid = null
     }
-    showPopover()
+    workspaceWindow.quit()
+    runtime.close()
+    app.quit()
+  } finally {
+    askingToQuit = false
+    preventBlurHide = false
   }
 }
 
-function setupIPC() {
-  session.defaultSession.setDisplayMediaRequestHandler((_request, callback) => {
-    if (!pendingDisplayId) {
+function requestScreen() {
+  if (state.phase === 'idle' && !state.installingTools) {
+    state.screenRequested = true
+    state.source = 'display'
+    pushState()
+  }
+  // Refresh the web workspace's active project and its saved destination before
+  // enabling the source picker. A link never starts recording on its own.
+  showPopover()
+}
+
+function setupIPC(popover: BrowserWindow) {
+  // Scope every privileged recorder operation to the bundled popover.
+  const ipcMain = popover.webContents.ipc
+  popover.webContents.session.setDisplayMediaRequestHandler((request, callback) => {
+    if (!pendingDisplayId || request.frame !== popover.webContents.mainFrame) {
       callback({})
       return
     }
@@ -399,6 +391,7 @@ function setupIPC() {
 
   ipcMain.handle('window:hide', () => win?.hide())
   ipcMain.handle('app:quit', () => requestQuit())
+  ipcMain.handle('workspace:open', openRepro)
   ipcMain.handle('workspace:refresh', () => refreshWorkspace())
 
   ipcMain.handle('workspace:login', async (_event, password: string) => {
@@ -413,19 +406,15 @@ function setupIPC() {
   })
 
   ipcMain.handle('prefs:project', (_event, project: string) => {
-    if (state.phase !== 'idle' || !state.workspace?.projects?.includes(project)) return
+    if (state.phase !== 'idle' || state.loading || !state.workspace?.projects?.includes(project)) return
     state.project = project
-    const wsId = workspaceKey()
-    prefs.setProject(wsId, project)
+    saveSelection()
     restoreDelivery()
     pushState()
-    if (state.workspace.workspaceId) {
-      void runtime.savePreferences({ project }, state.workspace.workspaceId).catch(() => {})
-    }
   })
 
   ipcMain.handle('prefs:delivery', (_event, delivery: DeliveryMode) => {
-    if (state.phase !== 'idle' || !state.workspace?.media) return
+    if (state.phase !== 'idle' || state.loading || !state.workspace?.media) return
     let value: string = delivery
     if (delivery === 'codex') {
       const repo = activeBinding()
@@ -433,13 +422,8 @@ function setupIPC() {
       value = repo.id
     }
     state.delivery = delivery
-    state.notice = null
-    const wsId = workspaceKey()
-    prefs.setDelivery(wsId, state.project, value)
+    saveSelection({ [state.project]: value })
     pushState()
-    if (state.workspace.workspaceId) {
-      void runtime.savePreferences({ delivery: { [state.project]: value } }, state.workspace.workspaceId).catch(() => {})
-    }
   })
 
   ipcMain.handle('prefs:source', (_event, source: CaptureSource) => {
@@ -465,52 +449,42 @@ function setupIPC() {
 
   ipcMain.handle('capture:dismiss-request', () => {
     state.screenRequested = false
+    state.source = prefs.get().source
     pushState()
   })
 
   ipcMain.handle('repo:pick', async () => {
-    if (!win) return null
+    if (!win) return []
     preventBlurHide = true
     try {
-      const result = await dialog.showOpenDialog(win, {
-        title: 'Choose the root of a Git repository you trust',
-        buttonLabel: 'Choose repository',
-        properties: ['openDirectory'],
-      })
-      showPopover()
-      return result.canceled || !result.filePaths.length ? null : result.filePaths[0]
+      const paths = await chooseRepositoryFolders(win, true)
+      showPopover(false)
+      return paths
     } finally {
       preventBlurHide = false
     }
   })
 
-  ipcMain.handle('repo:connect', async (_event, input: {
-    repo: string
-    project: string
-    apply: boolean
-    allowDirty: boolean
-    astra: boolean
-  }) => {
-    if (!state.workspace?.workspaceId || state.phase !== 'idle' || state.loading) return
+  ipcMain.handle('repo:connect', async (_event, input: ConnectInput) => {
+    if (!state.workspace?.workspaceId || state.phase !== 'idle' || state.loading) return false
+    const workspaceId = state.workspace.workspaceId
     state.loading = true
     state.error = null
     pushState()
     try {
-      const repo = await runtime.connectRepository({
-        ...input,
-        workspaceId: state.workspace.workspaceId,
-      })
+      const added = await runtime.connectRepositories(input, workspaceId)
+      const [repo] = added
       const fresh = await runtime.connect()
+      if (fresh.workspaceId !== workspaceId) throw new Error('The workspace changed. Reopen the original workspace.')
       applyWorkspace(fresh)
       state.project = repo.project
-      prefs.setProject(fresh.workspaceId || 'offline', repo.project)
-      state.delivery = canRunCodex(fresh) ? 'codex' : 'draft'
-      if (fresh.workspaceId && state.delivery === 'codex') {
-        prefs.setDelivery(fresh.workspaceId, repo.project, repo.id)
-        void runtime.savePreferences({ project: repo.project, delivery: { [repo.project]: repo.id } }, fresh.workspaceId).catch(() => {})
-      }
+      state.delivery = 'workspaces' in input ? 'draft' : savedDelivery(fresh, repo.project, repo.id)
+      const delivery = Object.fromEntries(added.map(item => [item.project, state.delivery === 'codex' ? item.id : 'draft']))
+      saveSelection(delivery)
+      return true
     } catch (error) {
       state.error = error instanceof Error ? error.message : 'Could not connect repository.'
+      return false
     } finally {
       state.loading = false
       pushState()
@@ -551,7 +525,7 @@ function setupIPC() {
   })
 
   ipcMain.handle('capture:begin-screen', (_event, input: { sourceId: string; ext: 'mp4' | 'webm' }) => {
-    if (state.phase !== 'idle') throw new Error('A capture is already running.')
+    if (state.phase !== 'idle' || state.loading) throw new Error('The recorder is busy.')
     pendingDisplayId = input.sourceId
     pendingSystemAudio = state.systemAudio
     const take = outbox.begin({
@@ -564,6 +538,7 @@ function setupIPC() {
       repositoryId: state.delivery === 'codex' ? activeBinding()?.id : undefined,
       ext: input.ext,
     })
+    activeScreen = take
     state.phase = 'recording'
     state.elapsedSec = 0
     state.markers = []
@@ -585,6 +560,9 @@ function setupIPC() {
     durationMs: number
     discard: boolean
   }) => {
+    const take = activeScreen
+    if (!take || take.id !== input.id) throw new Error('This recording is no longer active.')
+    activeScreen = null
     setRecordingShortcuts(false)
     pendingDisplayId = null
     state.phase = 'finishing'
@@ -598,22 +576,8 @@ function setupIPC() {
         return
       }
       await outbox.finishStream(input.id)
-      const pending = outbox.pending()
-      const current = pending.find(item => item.id === input.id)
-      const take = current ?? {
-        id: input.id,
-        workspaceId: workspaceKey(),
-        project: state.project,
-        title: 'Screen recording',
-        notes: state.notes,
-        source: 'screen' as const,
-        delivery: state.delivery,
-        repositoryId: state.delivery === 'codex' ? activeBinding()?.id : undefined,
-        markers: input.markers,
-        durationMs: input.durationMs,
-        ext: (existsSync(outbox.moviePath({ id: input.id, ext: 'mp4' })) ? 'mp4' : 'webm') as 'mp4' | 'webm',
-        createdAt: new Date().toISOString(),
-      }
+      // Keep the exact workspace and repository chosen before capture, even if
+      // the user has since switched projects in the library.
       const saved = outbox.finalizeTake(take, input.markers, input.durationMs)
       state.notes = ''
       state.markers = []
@@ -627,7 +591,7 @@ function setupIPC() {
   })
 
   ipcMain.handle('capture:begin-android', async (_event, withMic: boolean) => {
-    if (state.phase !== 'idle') throw new Error('A capture is already running.')
+    if (state.phase !== 'idle' || state.loading || state.screenRequested) throw new Error('The recorder is busy.')
     state.phase = 'selecting'
     state.error = null
     state.notice = null
@@ -746,7 +710,7 @@ function setupIPC() {
   })
 
   ipcMain.handle('web:open', (_event, path: string, query?: Record<string, string>) => {
-    openExternalPath(path, query)
+    return openWorkspace(path, query)
   })
 }
 
@@ -771,6 +735,9 @@ function createWindow() {
   })
 
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
+  win.webContents.on('will-frame-navigate', event => event.preventDefault())
+  win.webContents.on('will-redirect', event => event.preventDefault())
+  setupIPC(win)
   win.on('blur', () => {
     lastBlurAt = Date.now()
     if (!preventBlurHide && state.phase === 'idle') {
@@ -787,8 +754,17 @@ function createWindow() {
   void win.loadFile(join(__dirname, 'popover.html'))
 }
 
-app.on('second-instance', (_event, argv) => {
-  handleDeepLinks(argv)
+function activateRecorder(argv: string[]) {
+  if (argv.includes('repro://record/screen')) return requestScreen()
+  showPopover()
+}
+
+app.on('second-instance', (_event, argv) => activateRecorder(argv))
+
+app.on('before-quit', event => {
+  if (quitting || !win) return
+  event.preventDefault()
+  void requestQuit()
 })
 
 app.on('window-all-closed', () => {
@@ -810,8 +786,8 @@ function startUpdates() {
   setInterval(check, 6 * 60 * 60 * 1000).unref()
 }
 
-app.whenReady().then(async () => {
-  setupIPC()
+app.whenReady().then(() => {
+  workspaceWindow = new WorkspaceWindow(runtime.origin, requestScreen)
   createWindow()
   startUpdates()
   tray = new Tray(trayImage(false))
@@ -819,6 +795,5 @@ app.whenReady().then(async () => {
   tray.on('click', togglePopover)
   tray.on('right-click', () => tray?.popUpContextMenu(buildContextMenu()))
   refreshAndroidReady()
-  handleDeepLinks(process.argv)
-  await refreshWorkspace()
+  activateRecorder(process.argv)
 })

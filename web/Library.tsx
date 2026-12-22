@@ -1,11 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
 import {
-  ArrowDownToLine, Check, ChevronRight, CircleAlert, Ellipsis, FileVideo, Flag, ListFilter, Link2, Monitor,
+  ArrowDownToLine, Check, ChevronRight, CircleAlert, Ellipsis, FileVideo, Flag, GitBranch, ListFilter, Link2, Monitor, Layers, Folder, SquareTerminal,
   Play, Search, Trash2, Upload, X,
 } from 'lucide-react'
 import { agentActive, type Recording } from '../shared/types.ts'
 import { api, message, time } from './api.ts'
-import { Confirmation, IconButton, Menu, Option, Spinner } from './ui.tsx'
+import { Confirmation, IconButton, McpIcon, Menu, Option, Spinner } from './ui.tsx'
 import type { Transfer, Upload as UploadJob } from './uploads.ts'
 
 export const example: Recording = {
@@ -38,6 +38,7 @@ export function Status({ item }: { item: Recording }) {
     run?.analysis?.state === 'running' ? ['Astra video review', 'active'] :
     run?.state === 'running' ? ['Running Codex', 'active'] :
     run?.state === 'failed' ? ['Run failed', 'bad'] :
+    run?.state === 'cancelled' ? ['Stopped', 'private'] :
     run?.state === 'review' ? ['Ready for review', 'review'] :
     item.sendWhenReady ? ['Preparing for MCP', 'active'] :
     status === 'in_progress' ? ['In progress', 'progress'] :
@@ -74,23 +75,33 @@ export function DeleteRecording({ item, close, done, notify }: {
   </Confirmation>
 }
 
+export type Browse = { sessions: boolean; all: boolean; filter: string; query: string }
+export const recordings: Browse = { sessions: false, all: false, filter: 'All statuses', query: '' }
+
 type LibraryProps = {
   items: Recording[]
   open: (id: string) => void
+  send?: (item: Recording) => void
   notify: (text: string) => void
   refresh: () => Promise<unknown>
   disabled: boolean
   compact?: boolean
+  desktop?: boolean
+  browse: Browse
+  update: (view: Browse) => void
+  multiple: boolean
   media?: boolean
   onRecord?: () => void
   onUpload?: () => void
 }
-const filters = ['All statuses', 'Drafts', 'Queued', 'In progress', 'For review', 'Resolved', 'Failed']
+const filters = [recordings.filter, 'Drafts', 'Queued', 'In progress', 'For review', 'Resolved', 'Failed']
+const sessionFilters = [recordings.filter, 'Queued', 'In progress', 'For review', 'Resolved', 'Failed', 'Stopped']
 
 function matches(item: Recording, filter: string) {
   switch (filter) {
     case 'Drafts': return item.status === 'draft' && !agentActive(item) && !item.sendWhenReady
     case 'Queued': return item.status === 'queued' || !!item.sendWhenReady
+    case 'Stopped': return item.run?.state === 'cancelled'
     case 'In progress': return agentActive(item) || (item.status === 'in_progress' && item.run?.state !== 'review')
     case 'For review': return item.status !== 'resolved' && (item.run?.state === 'review' || !!item.reply)
     case 'Resolved': return item.status === 'resolved'
@@ -99,17 +110,42 @@ function matches(item: Recording, filter: string) {
   }
 }
 
-export function Library({ items, open, notify, refresh, disabled, compact, media, onRecord, onUpload }: LibraryProps) {
-  const [filter, setFilter] = useState(filters[0])
-  const [query, setQuery] = useState('')
+function SessionSummary({ item }: { item: Recording }) {
+  const files = item.run?.changedFiles?.length
+  const summary = item.reply || item.run?.message || item.notes
+  return <>
+    <span className="session-source">{item.run ? <SquareTerminal size={19} /> : <McpIcon size={19} />}</span>
+    <span className="row-text">
+      <span className="row-name"><strong>{item.title}</strong></span>
+      {summary && <span className="session-summary">{summary}</span>}
+      <span className="row-meta">
+        {item.run ? 'Codex' : 'MCP'}<span className="meta-dot" /><span className="row-project">{item.project}</span>
+        <span className="meta-dot" /><span title={new Date(item.updatedAt).toLocaleString()}>{shortDate(item.updatedAt)}</span>
+        {!!files && <><span className="meta-dot" />{files} {files === 1 ? 'file' : 'files'}</>}
+      </span>
+    </span>
+    <Status item={item} />
+  </>
+}
+
+export function Library({ items, open, send, notify, refresh, disabled, compact, desktop, media,
+  onRecord, onUpload, browse, update, multiple }: LibraryProps) {
+  const { sessions, all, filter, query } = browse
+  const title = sessions ? 'Sessions' : 'Recordings'
+  const setFilter = (filter: string) => update({ ...browse, filter })
+  const setQuery = (query: string) => update({ ...browse, query })
   const [remove, setRemove] = useState<Recording>()
   const search = useRef<HTMLInputElement>(null)
-  const [searching, setSearching] = useState(false)
+  const [searching, setSearching] = useState(Boolean(query))
   const [dismissed, setDismissed] = useState(false)
-  const visible = items.filter(item =>
-    matches(item, filter) && [item.title, item.notes, ...item.transcript.map(line => line.text), ...item.markers.map(mark => mark.text)]
-      .some(text => text.toLowerCase().includes(query.trim().toLowerCase())))
-  if (!items.length && !dismissed && !query && filter === filters[0]) visible.push(example)
+  const entries = sessions ? items.filter(item => item.run || item.sharedAt || item.sendWhenReady)
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)) : items
+  const needle = query.trim().toLowerCase()
+  const visible = entries.filter(item => matches(item, filter) && (!needle ||
+    [item.title, item.project, item.notes, item.reply, item.run?.message, ...(item.run?.changedFiles ?? []),
+      ...item.transcript.map(line => line.text), ...item.markers.map(mark => mark.text)]
+      .some(text => text?.toLowerCase().includes(needle))))
+  if (!sessions && !items.length && !dismissed && !query && filter === filters[0]) visible.push(example)
 
   useEffect(() => {
     if (searching) search.current?.focus()
@@ -118,8 +154,23 @@ export function Library({ items, open, notify, refresh, disabled, compact, media
 
   return <section className={'library' + (compact ? ' compact' : '')} aria-labelledby="recent-title">
     <div className="section-title library-title">
-      {compact ? <h1 id="recent-title">Recordings</h1> : <h2 id="recent-title">Recordings</h2>}
+      {desktop ? <div className="library-sections" role="group" aria-label="Browse">
+        {['Recordings', 'Sessions'].map(label => <button type="button" key={label} aria-pressed={title === label}
+          id={title === label ? 'recent-title' : undefined} onClick={() => {
+            if (label === title) return
+            setSearching(false)
+            update({ ...recordings, all, sessions: label === 'Sessions' })
+          }}>{label}</button>)}
+      </div> : compact ? <h1 id="recent-title">Recordings</h1> : <h2 id="recent-title">Recordings</h2>}
       <div className="library-tools">
+        {desktop && multiple && <Menu className="library-scope" title="Library scope" align="right"
+          value={all ? 'All workspaces' : 'This workspace'} label={<>
+            {all ? <Layers size={15} /> : <Folder size={15} />}<span>{all ? 'All workspaces' : 'This workspace'}</span></>}>
+          {close => <>
+            <Option icon={<Folder />} selected={!all} onClick={() => { close(); update({ ...browse, all: false }) }}>This workspace</Option>
+            <Option icon={<Layers />} selected={all} onClick={() => { close(); update({ ...browse, all: true }) }}>All workspaces</Option>
+          </>}
+        </Menu>}
         {compact && onUpload && <button type="button" className="secondary compact-action" onClick={onUpload} disabled={disabled || !media}>
           <Upload size={15} /><span>Upload video</span>
         </button>}
@@ -127,49 +178,64 @@ export function Library({ items, open, notify, refresh, disabled, compact, media
           <Monitor size={15} /><span>Record in browser</span>
         </button>}
         {searching ? <div className="search">
-          <Search size={15} /><input type="text" value={query} ref={search} aria-label="Search recordings" placeholder="Search recordings"
+          <Search size={15} /><input type="text" value={query} ref={search} aria-label={'Search ' + title.toLowerCase()} placeholder={'Search ' + title.toLowerCase()}
             onKeyDown={event => { if (event.key === 'Escape') hideSearch() }}
             onChange={event => setQuery(event.target.value)} />
           <IconButton label="Close search" onClick={hideSearch}><X size={14} /></IconButton>
-        </div> : <IconButton label="Search recordings" onClick={() => setSearching(true)} disabled={disabled}><Search size={17} /></IconButton>}
-        <Menu title="Filter recordings" value={filter} className="filter" align="right" disabled={disabled} arrow={false}
+        </div> : <IconButton label={'Search ' + title.toLowerCase()} onClick={() => setSearching(true)} disabled={disabled}><Search size={17} /></IconButton>}
+        <Menu title={'Filter ' + title.toLowerCase()} value={filter} className="filter" align="right" disabled={disabled} arrow={false}
           label={<><ListFilter size={18} />{filter !== filters[0] && <span>{filter}</span>}</>}>
-          {close => <>{filters.map(value => <Option key={value} selected={value === filter} onClick={() => { setFilter(value); close() }}>{value}</Option>)}</>}
+          {close => <>{(sessions ? sessionFilters : filters).map(value => <Option key={value} selected={value === filter} onClick={() => { setFilter(value); close() }}>{value}</Option>)}</>}
         </Menu>
       </div>
     </div>
     {!visible.length ? <div className="empty">
-      <FileVideo size={24} />
-      <span>{items.length || query || filter !== filters[0] ? 'No matching recordings' : 'Your recordings will appear here.'}</span>
-      {filter !== filters[0] || query
-        ? <button type="button" className="text-button" onClick={() => { hideSearch(); setFilter(filters[0]) }}>Clear filters</button>
-        : <button type="button" className="text-button" onClick={() => setDismissed(false)}>Show example</button>}
+      {sessions ? <SquareTerminal size={24} /> : <FileVideo size={24} />}
+      {filter !== filters[0] || query ? <>
+        <span>No matching {title.toLowerCase()}</span>
+        <button type="button" className="text-button" onClick={() => {
+          setSearching(false)
+          update({ ...browse, query: '', filter: filters[0] })
+        }}>Clear filters</button>
+      </> : sessions ? <>
+        <span>Run Codex or send a recording to MCP to see its session here.</span>
+        <button type="button" className="text-button" onClick={() => update({ ...recordings, all })}>Browse recordings</button>
+      </> : <>
+        <span>Your recordings will appear here.</span>
+        <button type="button" className="text-button" onClick={() => setDismissed(false)}>Show example</button>
+      </>}
     </div> : <div className="rows">
+      {sessions && <p className="sessions-caption">Latest agent activity for each recording</p>}
       {visible.map(item => {
         const sample = item.id === 'example'
         return <div className={'recording-row' + (sample ? ' sample-row' : '')} key={item.id}>
           <button type="button" className="row-open" disabled={disabled} onClick={() => open(item.id)}>
-            <span className="thumbnail">
-              {item.durationMs ? <>
-                <img loading="lazy" src={videoUrl(item, 'poster')} alt="" />
-                <span className="play"><Play size={15} fill="currentColor" /></span>
-                <span className="length">{time(item.durationMs)}</span>
-              </> : item.status === 'failed' ? <CircleAlert size={20} /> : <Spinner />}
-            </span>
-            <span className="row-text">
-              <span className="row-name"><strong>{item.title}</strong>{sample && <Status item={item} />}</span>
-              <span className="row-meta">{sample
-                ? <><Monitor size={13} />Screen recording<span className="meta-dot" /><Flag size={12} />2 markers</>
-                : <>{item.source === 'upload' ? <Upload size={13} /> : <Monitor size={13} />}
-                    <span title={new Date(item.createdAt).toLocaleString()}>{shortDate(item.createdAt)}</span>
-                    {!!item.markers.length && <><span className="meta-dot" /><Flag size={12} />{item.markers.length} {item.markers.length === 1 ? 'marker' : 'markers'}</>}
-                  </>}</span>
-            </span>
-            {sample ? <span className="sample-action">Watch example<ChevronRight size={15} /></span> : <Status item={item} />}
+            {sessions ? <SessionSummary item={item} /> : <>
+              <span className="thumbnail">
+                {item.durationMs ? <>
+                  <img loading="lazy" src={videoUrl(item, 'poster')} alt="" />
+                  <span className="play"><Play size={15} fill="currentColor" /></span>
+                  <span className="length">{time(item.durationMs)}</span>
+                </> : item.status === 'failed' ? <CircleAlert size={20} /> : <Spinner />}
+              </span>
+              <span className="row-text">
+                <span className="row-name"><strong>{item.title}</strong>{sample && <Status item={item} />}</span>
+                <span className="row-meta">{sample
+                  ? <><Monitor size={13} />Screen recording<span className="meta-dot" /><Flag size={12} />2 markers</>
+                  : <>{item.source === 'upload' ? <Upload size={13} /> : <Monitor size={13} />}
+                      {all && <><span className="row-project">{item.project}</span><span className="meta-dot" /></>}
+                      <span title={new Date(item.createdAt).toLocaleString()}>{shortDate(item.createdAt)}</span>
+                      {!!item.markers.length && <><span className="meta-dot" /><Flag size={12} />{item.markers.length} {item.markers.length === 1 ? 'marker' : 'markers'}</>}
+                    </>}</span>
+              </span>
+              {sample ? <span className="sample-action">Watch example<ChevronRight size={15} /></span> : <Status item={item} />}
+            </>}
           </button>
           <Menu title={'Actions for ' + item.title} disabled={disabled} label={<Ellipsis size={19} />} align="right" arrow={false} className="row-actions">
             {close => <>
               <Option icon={<Play />} onClick={() => { close(); open(item.id) }}>Open recording</Option>
+              {send && !sample && !!item.durationMs && !item.sharedAt && !item.sendWhenReady && !agentActive(item) &&
+                <Option icon={<GitBranch />} onClick={() => { close(); send(item) }}>Send to repository</Option>}
               {!!item.durationMs && <Option icon={<ArrowDownToLine />} onClick={() => {
                 const a = document.createElement('a')
                 a.download = item.title + '.mp4'

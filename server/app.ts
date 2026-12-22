@@ -238,6 +238,9 @@ function openWorkspace(config: Config, release: () => void) {
   app.post('/api/repositories', async (req, res) => {
     res.status(201).json(await agents.bind(req.body))
   })
+  app.post('/api/repositories/batch', async (req, res) => {
+    res.status(201).json(await agents.bindMany(req.body))
+  })
   app.patch('/api/repositories/:id', async (req, res) => {
     res.json(await agents.update(identifier.parse(req.params.id), req.body))
   })
@@ -246,8 +249,11 @@ function openWorkspace(config: Config, release: () => void) {
     res.status(204).end()
   })
   app.post('/api/recordings/:id/agent', (req, res) => {
-    const { repositoryId } = z.object({ repositoryId: identifier }).parse(req.body)
-    res.status(202).json(agents.start(identifier.parse(req.params.id), repositoryId))
+    const { repositoryId, edits } = z.strictObject({
+      repositoryId: identifier,
+      edits: z.strictObject({ metadata: metadataSchema, expectedUpdatedAt: z.string().max(64) }).optional(),
+    }).parse(req.body)
+    res.status(202).json(agents.start(identifier.parse(req.params.id), repositoryId, edits))
   })
   app.post('/api/recordings/:id/cancel', (req, res) => {
     res.json(agents.cancel(identifier.parse(req.params.id)))

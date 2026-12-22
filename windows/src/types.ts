@@ -16,6 +16,10 @@ export interface Repository {
   model?: string
 }
 
+export type WorkspaceFolder = Pick<Repository, 'project' | 'repo'>
+export type ConnectInput = (WorkspaceFolder & { apply: boolean; allowDirty: boolean; astra: boolean }) |
+  { workspaces: WorkspaceFolder[] }
+
 export interface WorkspacePreferences {
   project?: string
   delivery?: Record<string, string>
@@ -28,6 +32,7 @@ export interface WorkspaceRecording {
   title: string
   durationMs: number
   status: string
+  transcriptState?: string
   reply?: string | null
   error?: string | null
   run?: { state: string; message?: string }

@@ -33,11 +33,11 @@ private struct RowLabel: View {
 
 struct RecorderMenu: View {
     @Bindable var model: Recorder
-    @State private var selectedFolder: URL?
+    @State private var choices: [RepositoryChoice] = []
+    @State private var connecting = false
     @State private var apply = false
     @State private var allowDirty = true
     @State private var astra = false
-    @State private var repoName = ""
     @State private var password = ""
     @State private var showNotes = false
     @State private var confirmDiscard = false
@@ -46,7 +46,7 @@ struct RecorderMenu: View {
     var body: some View {
         VStack(spacing: 0) {
             header
-            if let folder = selectedFolder, !model.screenRequested { connection(folder) }
+            if !choices.isEmpty, !model.screenRequested { connection }
             else {
                 meter
                 VStack(alignment: .leading, spacing: 13) {
@@ -80,13 +80,18 @@ struct RecorderMenu: View {
                 Text(model.project).foregroundStyle(.secondary).lineLimit(1)
             } else {
                 Menu {
+                    Text("Workspaces")
                     ForEach(model.workspace?.projects ?? [], id: \.self) { project in
+                        let repo = model.workspace?.repositories.first { $0.project == project }
+                        let title = repo.map { $0.folderName == project ? project : project + " · " + $0.folderName } ?? project
                         Button { model.choose(project: project) } label: {
-                            if model.project == project { Label(project, systemImage: "checkmark") } else { Text(project) }
+                            Label(title, systemImage: model.project == project ? "checkmark" : repo == nil ? "folder" : "arrow.triangle.branch")
                         }
+                        .help(repo?.repo ?? project)
                     }
                     Divider()
-                    Button("Connect repository…", action: pickFolder)
+                    Button("Add repository…", action: pickFolder)
+                    Button("Manage repositories…") { model.open("setup/repository") }
                 } label: {
                     HStack(spacing: 5) {
                         Text(model.workspace == nil ? "On this Mac" : model.project)
@@ -95,7 +100,9 @@ struct RecorderMenu: View {
                     }.foregroundStyle(.white.opacity(0.72))
                 }
                 .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize(horizontal: false, vertical: true)
-                .disabled(model.workspace == nil || selectedFolder != nil)
+                .disabled(model.workspace == nil || !choices.isEmpty || model.loading)
+                .accessibilityLabel("Switch workspace, currently " + model.project)
+                .help(model.binding?.repo ?? "Switch workspace")
             }
             Spacer(minLength: 5)
             if !model.working {
@@ -104,8 +111,10 @@ struct RecorderMenu: View {
                 }
                 .help("Settings & transcription").accessibilityLabel("Settings").disabled(model.workspace == nil)
                 Menu {
-                    Button("Open library") { model.openLibrary() }.disabled(model.workspace == nil)
-                    Button("Connect repository…", action: pickFolder)
+                    Button("Open Repro", action: model.openRepro).disabled(!model.canOpenRepro)
+                    Button("Open Library", action: model.openLibrary).keyboardShortcut("l").disabled(model.workspace == nil)
+                    Divider()
+                    Button("Add repository…", action: pickFolder)
                     Button("Manage repositories…") { model.open("setup/repository") }.disabled(model.workspace == nil)
                     Button("Codex & MCP…") { model.open("setup/codex") }.disabled(model.workspace == nil)
                     Button("Settings…") { model.open("setup/settings") }.disabled(model.workspace == nil)
@@ -196,15 +205,15 @@ struct RecorderMenu: View {
                          icon: model.delivery == .codex ? "terminal" : model.delivery == .mcp ? "cable.connector" : "doc")
             }
             .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).frame(width: 212)
-            .disabled(model.offline).accessibilityLabel("On stop")
+            .disabled(model.offline || model.loading).accessibilityLabel("On stop")
         }
         if model.screenRequested && !model.offline {
             Text(model.destinationNotice).font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         } else if let repo = model.binding, model.delivery == .codex {
             Button { model.open("setup/repository") } label: {
-                Label(repo.apply ? "Codex can edit local files" : "Codex will review without editing", systemImage: "folder")
-                    .font(.caption).foregroundStyle(.secondary)
+                Label((repo.apply ? "Local edits · " : "Review only · ") + repo.folderName, systemImage: "folder")
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
             }
             .help(repo.repo + " · Edit repository settings")
         } else if model.delivery == .mcp {
@@ -351,8 +360,10 @@ struct RecorderMenu: View {
                 Spacer()
                 Button { showNotes.toggle() } label: { Image(systemName: "square.and.pencil") }
                     .accessibilityLabel("Add feedback notes").help("Add feedback notes")
-                Button { model.openLibrary() } label: { Label("Library", systemImage: "rectangle.stack") }
-                    .disabled(model.workspace == nil).padding(.leading, 9)
+                Button(action: model.openRepro) { Label("Open Repro", systemImage: "macwindow") }
+                    .help("Browse recordings and sessions")
+                    .accessibilityHint("Shows recordings and sessions in the full window.")
+                    .disabled(!model.canOpenRepro).padding(.leading, 9)
             }.font(.system(size: 12, weight: .medium)).foregroundStyle(.white.opacity(0.78))
         }.padding(.vertical, 14).padding(.horizontal, 16)
     }
@@ -381,18 +392,11 @@ struct RecorderMenu: View {
             if model.workspace != nil { model.open("setup/repository") }
             return
         }
-        let picker = NSOpenPanel()
-        picker.canChooseFiles = false
-        picker.canChooseDirectories = true
-        picker.allowsMultipleSelection = false
-        picker.canCreateDirectories = false
-        picker.message = "Choose the root of a Git repository you trust."
-        picker.prompt = "Choose repository"
+        let picker = repositoryPanel(multiple: true)
         model.hidePanel()
         NSApp.activate()
-        if picker.runModal() == .OK, let url = picker.url {
-            selectedFolder = url
-            repoName = url.lastPathComponent
+        if picker.runModal() == .OK {
+            choices = picker.urls.map(RepositoryChoice.init)
             apply = false
             allowDirty = true
             astra = false
@@ -401,11 +405,59 @@ struct RecorderMenu: View {
         model.openPanel()
     }
 
-    private func connection(_ url: URL) -> some View {
+    private var connection: some View {
+        let many = choices.count > 1
+        let names = choices.map { $0.project.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+        let invalid = names.contains { $0.isEmpty || $0.utf16.count > 100 }
+        let duplicate = Set(names).count != choices.count
+        let action = many ? "Add \(choices.count) workspaces" : apply ? "Connect & allow edits" : "Connect for review"
+        return VStack(alignment: .leading, spacing: 14) {
+            Text(many ? "Add repositories" : "Add repository").font(.title3.weight(.semibold))
+            if many {
+                Text("Each repository gets a separate workspace. Start with read-only access and Save draft on stop.")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                ScrollView { folderNames.padding(3) }
+                    .frame(height: min(CGFloat(choices.count) * 60, 262))
+                if choices.count > 16 {
+                    Text("Choose up to 16 repositories at once.").font(.caption).foregroundStyle(Color.coral)
+                } else if duplicate {
+                    Text("Give each workspace a different name.").font(.caption).foregroundStyle(Color.coral)
+                }
+            } else {
+                folderNames
+                repositorySettings
+            }
+            if let error = model.error { Text(error).font(.caption).foregroundStyle(Color.coral) }
+            Button(action) {
+                connecting = true
+                Task {
+                    if await model.link(choices, apply: apply, allowDirty: apply && allowDirty, astra: astra) {
+                        choices = []
+                    }
+                    connecting = false
+                }
+            }
+            .buttonStyle(ActionButton())
+            .disabled(model.loading || model.workspace == nil || invalid || duplicate || choices.count > 16)
+            Button("Cancel") { choices = []; model.error = nil }.frame(maxWidth: .infinity)
+        }.padding(18).disabled(connecting)
+    }
+
+    private var folderNames: some View {
+        VStack(alignment: .leading, spacing: 11) {
+            ForEach($choices) { $choice in
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(choice.repo).lineLimit(1).truncationMode(.middle).help(choice.repo)
+                        .font(.caption).foregroundStyle(.secondary)
+                    TextField("Workspace name", text: $choice.project).textFieldStyle(.roundedBorder)
+                        .accessibilityLabel("Workspace name for " + choice.repo)
+                }
+            }
+        }
+    }
+
+    private var repositorySettings: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Connect repository").font(.title3.weight(.semibold))
-            Text(url.path).lineLimit(3).truncationMode(.middle).font(.caption).foregroundStyle(.secondary)
-            TextField("Project name", text: $repoName).textFieldStyle(.roundedBorder)
             Toggle("Allow local edits", isOn: $apply).toggleStyle(.switch)
             Text(apply ? "Codex can modify files in this checkout. Review changes in Git before committing." :
                          "Codex will investigate and reply without editing files.")
@@ -424,7 +476,7 @@ struct RecorderMenu: View {
                 }
             } else {
                 Button {
-                    selectedFolder = nil
+                    choices = []
                     model.open("setup/settings")
                 } label: {
                     Text("Configure OpenAI API key in Settings for Astra").font(.caption).foregroundStyle(Color.coral)
@@ -432,16 +484,6 @@ struct RecorderMenu: View {
             }
             Text("On Stop, Repro starts Codex in this folder. Recording content and code may go to your model provider.")
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            if let error = model.error { Text(error).font(.caption).foregroundStyle(Color.coral) }
-            Button(apply ? "Connect & allow edits" : "Connect for review") {
-                Task {
-                    await model.link(url, project: repoName, apply: apply, allowDirty: apply ? allowDirty : false, astra: astra)
-                    if model.error == nil { selectedFolder = nil }
-                }
-            }
-            .buttonStyle(ActionButton())
-            .disabled(model.loading || repoName.trimmingCharacters(in: .whitespaces).isEmpty || repoName.utf16.count > 100)
-            Button("Cancel") { selectedFolder = nil; model.error = nil }.frame(maxWidth: .infinity)
-        }.padding(18)
+        }
     }
 }

@@ -1,11 +1,19 @@
-# Record from the Mac menu bar
+# Repro for Mac
 
-Repro runs on macOS 15 and later. Open **Repro.app** and click the circle in the menu bar. The app has no Dock window. **Library** opens your recordings in the [local web workspace](http://127.0.0.1:4319/).
+On macOS 15 and later, **Repro.app** opens the compact menu bar recorder. Click the Repro icon in the menu bar to bring it back, even while offline. Choose **Open Repro** at the bottom of the recorder or in **More options** to browse recordings and sessions in a full Mac window.
+
+In the window, **Record** opens the menu bar controls so you can check the destination and choose a screen or window before capture starts. Use **⌘N** for the recorder, **⌘L** for the library and **⌘,** for settings. **⌘W** returns Repro to the menu bar and keeps edits and transfers in memory. Choose **Open Repro** to return to the same view. **⌘Q** quits Repro.
+
+## Switch repositories
+
+1. Choose **Add repository** in the full window’s sidebar or the menu bar recorder’s workspace menu. Select one Git root, or Command-click up to 16 roots in the picker.
+2. Give each workspace a distinct name. Adding multiple folders creates separate read-only connections and selects **Save draft**. Single-folder setup offers **Connect for review** or explicit edit access.
+3. Choose a workspace in the window or menu bar before recording. Each remembers its own **On stop** action. **Run Codex** uses only the selected checkout. To decide later, save a draft and choose the repository when reviewing it.
 
 ## First recording
 
-1. Install FFmpeg and FFprobe for the library. With Homebrew, run `brew install ffmpeg`. For a coding handoff, install [Codex CLI](https://developers.openai.com/codex/cli/), sign in with `codex login` and check that `git --version` works. Reopen Repro after installing tools.
-2. Pick **Save draft** for a private test. To start an agent instead, choose **Connect repo**, select a trusted Git checkout root and confirm the project name. Leave **Allow local edits** off for a read-only report. To authorize patches in a clean working tree, enable it when connecting. Review changes in Git before committing.
+1. If your build doesn’t include FFmpeg and FFprobe, install them with `brew install ffmpeg`. For a coding handoff, install [Codex CLI](https://developers.openai.com/codex/cli/), sign in with `codex login` and check that `git --version` works. Reopen Repro after installing tools.
+2. Pick **Save draft** for a private test. For automatic review, choose a connected workspace and **On stop → Run Codex**. Leave **Allow local edits** off for a read-only report. To require a clean working tree for edits, turn off **Allow uncommitted changes**. Review changes in Git before committing.
 3. Select a source below, choose the Mac input in System Settings → Sound, and turn **Mic on** for narration. Use the pencil button to add context. Confirm the project and **On stop** destination before starting.
 4. Click **Start recording**, approve the requested capture permissions and wait for the timer. Reproduce the problem. Say what you expected. Right-click the timer or press **Control–Shift–M** to mark a moment.
 5. Click the timer and **Stop recording**, or press **Control–Shift–R**. Wait for the take to finish. Click the latest recording to open the video, notes and any agent reply. **Discard** requires confirmation.
@@ -31,7 +39,7 @@ To add offline transcription, install the [Whisper CLI](https://github.com/opena
 
 ## Workspace and recovery
 
-The menu connects to `127.0.0.1:4319`. If a compatible workspace is already running, it stays independent of the menu app. Otherwise Repro starts its bundled server. Quitting the app ends that server and interrupts active work. Its settings come from `~/Library/Application Support/Repro/.env`. Copy only the settings you need from the [template](../.env.example). Restart the app after changes. A local password requires signing in separately in the browser and menu.
+The window and recorder share the [local workspace](http://127.0.0.1:4319/) and its sign-in session. You can still open the same library in a browser, which has a separate session. If a compatible workspace is already running, it stays independent of the Mac app. Otherwise Repro starts its bundled server. Quitting the app ends that server and interrupts active work. Its settings come from `~/Library/Application Support/Repro/.env`. Copy only the settings you need from the [template](../.env.example). Restart the app after changes.
 
 | Under `~/Library/Application Support/Repro/` | Contents |
 | --- | --- |
@@ -39,7 +47,7 @@ The menu connects to `127.0.0.1:4319`. If a compatible workspace is already runn
 | `Recordings/` | Local takes with `Recording.mp4` and `info.json`, including unsent notes and markers. Incomplete captures can also leave partial files. |
 | `Tools/` | Optional scrcpy and adb installation. |
 
-After the workspace accepts a recording, Repro removes the temporary Mac copy. **Saved on Mac → Retry** resumes an eligible upload with the original destination and recording ID. A disconnected repo or different workspace cannot silently receive the retry. For an offline take, choose **Show local recordings**, then upload the finished MP4 in the web library. Copy any notes and markers from the sidecar yourself. Keep the local file until the library confirms playback.
+After the workspace accepts a recording, Repro removes the temporary Mac copy. **Saved on Mac → Retry** resumes an eligible upload with the original destination and recording ID. A disconnected repo or different workspace cannot silently receive the retry. For an offline take, choose **Show local recordings**, then upload the finished MP4 in the library. Copy any notes and markers from the sidecar yourself. Keep the local file until the library confirms playback.
 
 ## Build and check
 

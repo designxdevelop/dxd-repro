@@ -109,11 +109,23 @@ export class Store {
 
   linkRepo(input: Omit<Repository, 'id'>) {
     const repo = { ...input, id: randomUUID(), project: this.ensureProject(input.project) }
-    if (this.repositories().some(item => item.project === repo.project)) {
-      throw new RequestError(409, 'This project already has a repository. Disconnect it first.')
+    if (this.db.prepare('SELECT 1 FROM repositories WHERE project=?').get(repo.project)) {
+      throw new RequestError(409, `“${repo.project}” already has a repository. Switch to it or use a different project name.`)
     }
     this.db.prepare('INSERT INTO repositories (id, project, data) VALUES (?, ?, ?)').run(repo.id, repo.project, JSON.stringify(repo))
     return repo
+  }
+
+  linkRepos(inputs: Omit<Repository, 'id'>[]) {
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const repos = inputs.map(input => this.linkRepo(input))
+      this.db.exec('COMMIT')
+      return repos
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
   }
 
   updateRepo(id: string, changes: Partial<Omit<Repository, 'id' | 'project'>>): Repository {
@@ -123,11 +135,13 @@ export class Store {
     const next: Repository = {
       ...current,
       ...changes,
-      id: current.id,
+      // Pending uploads, saved destinations and phone grants pin the checkout by ID.
+      // Replacing its path must never redirect those deliveries to a different repo.
+      id: changes.repo && changes.repo !== current.repo ? randomUUID() : current.id,
       project: current.project,
     }
     if (!next.model) delete next.model
-    this.db.prepare('UPDATE repositories SET data=? WHERE id=?').run(JSON.stringify(next), id)
+    this.db.prepare('UPDATE repositories SET id=?, data=? WHERE id=?').run(next.id, JSON.stringify(next), id)
     return next
   }
 

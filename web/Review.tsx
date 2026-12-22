@@ -5,6 +5,7 @@ import {
 } from 'lucide-react'
 import { agentActive, MAX_MARKERS, type Metadata, type Recording, type Workspace } from '../shared/types.ts'
 import { api, message, time } from './api.ts'
+import { SendToRepository, startRun } from './SendToRepository.tsx'
 import { DeleteRecording, Status, videoUrl } from './Library.tsx'
 import { Confirmation, IconButton, McpIcon, Spinner } from './ui.tsx'
 
@@ -12,6 +13,8 @@ interface ReviewProps {
   item: Recording
   workspace: Workspace
   back: () => void
+  sessions: boolean
+  selectProject: (project: string) => Promise<void>
   connect: (project: string) => void
   connections: () => void
   openSettings: () => void
@@ -35,7 +38,7 @@ function DiffView({ diff }: { diff: string }) {
   })}</pre>
 }
 
-export function Review({ item, workspace, back, connect, connections, openSettings, notify, refresh, makeCopy, editing }: ReviewProps) {
+export function Review({ item, workspace, back, sessions, selectProject, connect, connections, openSettings, notify, refresh, makeCopy, editing }: ReviewProps) {
   const video = useRef<HTMLVideoElement>(null)
   const titleInput = useRef<HTMLInputElement>(null)
   const markersArea = useRef<HTMLDivElement>(null)
@@ -43,7 +46,9 @@ export function Review({ item, workspace, back, connect, connections, openSettin
   const [draft, setDraft] = useState<Metadata>()
   const [rename, setRename] = useState(false)
   const [transcript, setTranscript] = useState(false)
-  const [confirm, setConfirm] = useState<'delete' | 'cancel' | 'run' | 'share'>()
+  const [confirm, setConfirm] = useState<'delete' | 'cancel' | 'share'>()
+  const [sending, setSending] = useState<{ item: Recording; fields: Metadata }>()
+  const draftVersion = useRef(item.updatedAt)
   const [busy, setBusy] = useState(false)
   const [copyingPrompt, setCopyingPrompt] = useState(false)
   const [copiedPrompt, setCopiedPrompt] = useState(false)
@@ -53,6 +58,7 @@ export function Review({ item, workspace, back, connect, connections, openSettin
   const fields = draft ?? metadata(item)
   const path = 'recordings/' + item.id
   const repository = workspace.repositories.find(repo => repo.project === fields.project)
+  const canChoose = workspace.repositories.length > 1 || (!repository && !!workspace.repositories.length)
   const linked = workspace.connections.some(connection => !connection.project || connection.project === item.project)
   const example = item.id === 'example'
   const live = agentActive(item)
@@ -85,7 +91,14 @@ export function Review({ item, workspace, back, connect, connections, openSettin
   }, [item.run?.log])
 
   function change(changes: Partial<Metadata>) {
+    if (!draft) draftVersion.current = item.updatedAt
     setDraft({ ...fields, ...changes })
+  }
+  const versionedItem = dirty ? { ...item, updatedAt: draftVersion.current } : item
+  function resetEditor() {
+    setDraft(undefined)
+    setRename(false)
+    editing(false)
   }
   const action = async (task: string) => {
     if (busy) return
@@ -93,16 +106,15 @@ export function Review({ item, workspace, back, connect, connections, openSettin
     setBusy(true)
     try {
       if (task === 'copy') return await makeCopy()
-      if (task === 'agent' || task === 'cancel' || task === 'retry') {
-        if (task === 'agent' && draft && dirty) await api(path, 'PATCH', { metadata: fields })
-        await api(path + '/' + task, 'POST', task === 'agent' ? { repositoryId: repository?.id } : undefined)
+      if (task === 'agent' && repository) {
+        await startRun(workspace.workspaceId, versionedItem, repository, fields)
+      } else if (task === 'cancel' || task === 'retry') {
+        await api(path + '/' + task, 'POST', undefined, undefined, workspace.workspaceId)
       } else {
-        await api(path, 'PATCH', { metadata: dirty ? fields : undefined, action: task === 'save' ? undefined : task })
+        await api(path, 'PATCH', { metadata: dirty ? fields : undefined, action: task === 'save' ? undefined : task }, undefined, workspace.workspaceId)
       }
       await refresh()
-      setDraft(undefined)
-      setRename(false)
-      editing(false)
+      resetEditor()
       if (task === 'save') notify('Changes saved')
       if (task === 'share') notify('Recording sent to the MCP queue')
       if (task === 'withdraw') notify('Returned to drafts')
@@ -110,39 +122,43 @@ export function Review({ item, workspace, back, connect, connections, openSettin
     finally { setBusy(false); setConfirm(undefined) }
   }
 
+  async function agentPrompt() {
+    if (example) {
+      return [
+        `# Bug report: ${item.title}`,
+        `- Project: ${item.project} · Duration: ${time(item.durationMs)}`,
+        '', '## Notes', item.notes,
+        '', '## Markers', ...item.markers.map(m => `- [${time(m.atMs)}] ${m.text}`),
+        '', '## Narration transcript', ...item.transcript.map(t => `- [${time(t.atMs)}] ${t.text}`),
+      ].join('\n')
+    }
+    if (dirty && !disabled && editable) {
+      await api(path, 'PATCH', { metadata: fields }, undefined, workspace.workspaceId)
+      await refresh()
+      resetEditor()
+    }
+    const data = await api<{ prompt: string }>(path + '/handoff', 'GET', undefined, undefined, workspace.workspaceId)
+    return data.prompt
+  }
+
   const copyForAgent = async () => {
     if (copyingPrompt) return
     setCopyingPrompt(true)
     setError('')
     try {
-      let prompt: string
-      if (example) {
-        prompt = [
-          `# Bug report: ${item.title}`,
-          `- Project: ${item.project} · Duration: ${time(item.durationMs)}`,
-          '', '## Notes', item.notes,
-          '', '## Markers', ...item.markers.map(m => `- [${time(m.atMs)}] ${m.text}`),
-          '', '## Narration transcript', ...item.transcript.map(t => `- [${time(t.atMs)}] ${t.text}`),
-        ].join('\n')
-      } else {
-        if (dirty && !disabled && editable) {
-          await api(path, 'PATCH', { metadata: fields })
-          await refresh()
-          setDraft(undefined)
-          setRename(false)
-          editing(false)
-        }
-        const data = await api<{ prompt: string }>(path + '/handoff')
-        prompt = data.prompt
-      }
+      const content = agentPrompt()
       try {
-        await navigator.clipboard.writeText(prompt)
+        // WebKit requires the clipboard write to start within the click handler.
+        if (typeof ClipboardItem !== 'undefined' && navigator.clipboard?.write) {
+          const text = content.then(prompt => new Blob([prompt], { type: 'text/plain' }))
+          await navigator.clipboard.write([new ClipboardItem({ 'text/plain': text })])
+        } else await navigator.clipboard.writeText(await content)
         setFallbackPrompt('')
         setCopiedPrompt(true)
         notify('Copied bug report for agent')
         setTimeout(() => setCopiedPrompt(false), 2000)
       } catch {
-        setFallbackPrompt(prompt)
+        setFallbackPrompt(await content)
       }
     } catch (err) {
       setError(message(err))
@@ -164,7 +180,7 @@ export function Review({ item, workspace, back, connect, connections, openSettin
   const selectedLine = item.transcript.findLastIndex(line => line.atMs <= position)
   return <main className="page detail">
     <div className="detail-top">
-      <button type="button" className="back" onClick={back}><ArrowLeft size={16} />Recordings</button>
+      <button type="button" className="back" onClick={back}><ArrowLeft size={16} />{sessions ? 'Sessions' : 'Recordings'}</button>
       <div className="inline">
         {!example && <Status item={item} />}
         {ready && <a className="icon-button" aria-label="Download MP4" title="Download MP4" download={item.title + '.mp4'}
@@ -248,11 +264,12 @@ export function Review({ item, workspace, back, connect, connections, openSettin
               {!shared && <>
                 {workspace.localAgent !== 'remote' && <button type="button" className={item.run?.state === 'review' && !resolved ? 'secondary' : 'primary'}
                   disabled={busy || disabled} onClick={() => {
+                    if (canChoose) return setSending({ item: versionedItem, fields })
                     if (!(repository && workspace.localAgent === 'ready' && (!repository.astra || workspace.astra))) return connect(fields.project)
-                    if (repository.apply || repository.astra) setConfirm('run')
+                    if (repository.apply || repository.astra || repository.project !== item.project) setSending({ item: versionedItem, fields })
                     else void action('agent')
                   }}>
-                  <GitBranch size={15} />{!repository ? 'Connect repository' : item.run ? 'Run again' : 'Run Codex'}</button>}
+                  <GitBranch size={15} />{canChoose ? 'Send to repository' : !repository ? 'Connect repository' : item.run ? 'Run again' : 'Run Codex'}</button>}
                 <button type="button" className="secondary" disabled={busy || disabled}
                   onClick={() => item.run?.state === 'review' || item.run?.analysis ? setConfirm('share') : void action('share')}><McpIcon size={16} />Send to MCP</button>
               </>}
@@ -315,12 +332,12 @@ export function Review({ item, workspace, back, connect, connections, openSettin
     {confirm === 'cancel' && <Confirmation title="Stop Codex?" action="Stop run" close={() => setConfirm(undefined)} confirm={() => action('cancel')}>
       {item.run?.apply ? 'The run will stop. Any edits already made will stay in the working tree.' : 'The investigation will end and the recording will be kept.'}
     </Confirmation>}
-    {confirm === 'run' && repository && <Confirmation title="Start Codex?" action="Run Codex" icon={<SquareTerminal size={18} />} danger={false}
-      close={() => setConfirm(undefined)} confirm={() => action('agent')}>
-      Codex will receive the video context and saved notes. It can {repository.apply ? 'edit files in' : 'read'} <strong>{repository.repo}</strong>.
-      {repository.astra && ' Astra will review requested frames and audio first using separately billed API access.'}
-      {repository.model && ' Model · ' + repository.model}{dirty && ' Your changes will be saved.'}
-    </Confirmation>}
+    {sending && <SendToRepository {...sending} workspace={workspace} close={() => setSending(undefined)}
+      sent={async project => {
+        resetEditor()
+        setSending(undefined)
+        await selectProject(project)
+      }} />}
     {confirm === 'share' && <Confirmation title="Send recording to MCP?" action="Send to MCP" danger={false} icon={<McpIcon />}
       close={() => setConfirm(undefined)} confirm={() => action('share')}>
       Share the recording, transcript, notes and markers with MCP clients for {fields.project}. This removes the private Codex result from Repro. Local edits will stay in Git.

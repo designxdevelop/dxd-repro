@@ -20,6 +20,7 @@ private final class MenuDelegate: NSObject, NSApplicationDelegate, NSPopoverDele
     private var updates: SPUStandardUpdaterController?
     private let model = Recorder()
     private let panel = NSPopover()
+    private var workspaceWindow: WorkspaceWindow?
     private let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let keys = RecordingKeys()
     private var clock: Timer?
@@ -44,16 +45,22 @@ private final class MenuDelegate: NSObject, NSApplicationDelegate, NSPopoverDele
         panel.animates = false
         model.hidePanel = { [weak self] in self?.panel.performClose(nil) }
         model.openPanel = { [weak self] in self?.show() }
+        model.openWorkspace = { [weak self] url in self?.openWorkspace(url) }
+        model.signedIn = { [weak self] in await self?.workspaceWindow?.syncSignIn() }
         model.statusChanged = { [weak self] in self?.renderStatus() }
         keys.onMark = { [weak self] in self?.model.mark() }
         keys.onStop = { [weak self] in self?.model.stop() }
         renderStatus()
         refresh = .scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
             Task { @MainActor in
-                guard let self, self.panel.isShown, !self.model.working, !self.model.signIn else { return }
+                guard let self, self.panel.isShown, !self.model.working, !self.model.signIn,
+                      !self.model.screenRequested else { return }
                 await self.model.refresh()
             }
         }
+        installMenu()
+        // Normal launches and screen links both start with the compact
+        // recorder. Create the full window only after an explicit request.
         show()
         if Bundle.main.object(forInfoDictionaryKey: "SUPublicEDKey") != nil {
             updates = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: self, userDriverDelegate: nil)
@@ -61,7 +68,7 @@ private final class MenuDelegate: NSObject, NSApplicationDelegate, NSPopoverDele
     }
 
     func updaterShouldRelaunchApplication(_ updater: SPUUpdater) -> Bool {
-        !model.working && !model.hasActiveBackgroundWork
+        !model.working && !model.hasActiveBackgroundWork && workspaceWindow?.hasDownloads != true
     }
 
     // Launch Services can deliver a URL before the popover is wired up. The model
@@ -80,17 +87,92 @@ private final class MenuDelegate: NSObject, NSApplicationDelegate, NSPopoverDele
         if panel.isShown { panel.performClose(nil) } else { show() }
     }
 
-    private func show() {
+    private func show(refresh: Bool = true) {
         guard let button = item.button else { return }
         if !panel.isShown {
             NSApp.activate()
             panel.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         }
-        Task { await model.refresh() }
+        if refresh { Task { await model.refresh() } }
+    }
+
+    private func openWorkspace(_ url: URL) {
+        if workspaceWindow == nil {
+            let workspace = WorkspaceWindow(client: model.runtime.client)
+            workspace.onRecord = { [weak self] link in
+                guard let self else { return }
+                if self.model.active { self.show(refresh: false); return }
+                guard self.model.requestScreenRecording([link]) else { return }
+                // The library may just have selected another repo. Fetch its
+                // saved destination before presenting the native confirmation.
+                Task {
+                    await self.model.refreshForScreenRequest()
+                    if self.model.screenRequested { self.show(refresh: false) }
+                }
+            }
+            workspace.onSignInChanged = { [weak self] in Task { await self?.model.refresh() } }
+            workspace.onClose = { NSApp.setActivationPolicy(.accessory) }
+            model.resumeWorkspace = { [weak workspace] in workspace?.resume() }
+            workspaceWindow = workspace
+        }
+        workspaceWindow?.open(url)
+    }
+
+    @objc private func showRecorder() {
+        if model.phase != .selecting { show() }
+    }
+
+    @objc private func showRepro() {
+        model.openRepro()
+    }
+
+    @objc private func showLibrary() {
+        openWorkspace(model.runtime.client.browserURL("", query: [URLQueryItem(name: "view", value: "library")]))
+    }
+
+    @objc private func showSettings() {
+        openWorkspace(model.runtime.client.browserURL("setup/settings"))
+    }
+
+    private func installMenu() {
+        let menu = NSMenu()
+        func submenu(_ title: String) -> NSMenu {
+            let submenu = NSMenu(title: title)
+            menu.addItem(withTitle: title, action: nil, keyEquivalent: "").submenu = submenu
+            return submenu
+        }
+        let repro = submenu("Repro")
+        repro.addItem(withTitle: "About Repro", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        repro.addItem(.separator())
+        repro.addItem(withTitle: "Settings…", action: #selector(showSettings), keyEquivalent: ",").target = self
+        repro.addItem(.separator())
+        repro.addItem(withTitle: "Hide Repro", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
+        repro.addItem(withTitle: "Quit Repro", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        let file = submenu("File")
+        file.addItem(withTitle: "New Recording…", action: #selector(showRecorder), keyEquivalent: "n").target = self
+        file.addItem(withTitle: "Open Repro", action: #selector(showRepro), keyEquivalent: "").target = self
+        file.addItem(withTitle: "Open Library", action: #selector(showLibrary), keyEquivalent: "l").target = self
+        file.addItem(.separator())
+        file.addItem(withTitle: "Close", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        let edit = submenu("Edit")
+        edit.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
+        edit.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "Z")
+        edit.addItem(.separator())
+        edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        let windows = submenu("Window")
+        windows.addItem(withTitle: "Minimize", action: #selector(NSWindow.performMiniaturize(_:)), keyEquivalent: "m")
+        windows.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
+        NSApp.windowsMenu = windows
+        NSApp.mainMenu = menu
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        if panel.contentViewController != nil, model.phase != .selecting, !panel.isShown { show() }
+        guard panel.contentViewController != nil, model.phase != .selecting, !panel.isShown else { return true }
+        if sender.activationPolicy() == .regular, let workspaceWindow { workspaceWindow.resume() }
+        else { show() }
         return true
     }
 
@@ -147,21 +229,31 @@ private final class MenuDelegate: NSObject, NSApplicationDelegate, NSPopoverDele
             NSSound.beep()
             return .terminateCancel
         }
-        if model.runtime.managed && model.hasActiveBackgroundWork {
-            let alert = NSAlert()
-            alert.messageText = "Quit Repro while work is running?"
-            alert.informativeText = "An active recording conversion, transcription, or Codex run will stop."
-            alert.addButton(withTitle: "Keep running")
-            alert.addButton(withTitle: "Quit Repro")
-            if alert.runModal() != .alertSecondButtonReturn { return .terminateCancel }
+        let backgroundWork = model.runtime.managed && model.hasActiveBackgroundWork
+        guard let workspaceWindow else {
+            return !backgroundWork || confirmQuit() ? .terminateNow : .terminateCancel
         }
-        return .terminateNow
+        Task {
+            let busy = await workspaceWindow.hasPendingWork()
+            sender.reply(toApplicationShouldTerminate: !model.working && (!(busy || backgroundWork) || confirmQuit()))
+        }
+        return .terminateLater
+    }
+
+    private func confirmQuit() -> Bool {
+        let alert = NSAlert()
+        alert.messageText = "Quit Repro with unfinished work?"
+        alert.informativeText = "You may lose unsaved changes or interrupt a transfer, recording conversion, transcription, or Codex run."
+        alert.addButton(withTitle: "Keep running")
+        alert.addButton(withTitle: "Quit Repro")
+        return alert.runModal() == .alertSecondButtonReturn
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         keys.remove()
         clock?.invalidate()
         refresh?.invalidate()
+        workspaceWindow?.close()
         model.runtime.close()
     }
 }

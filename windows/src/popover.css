@@ -313,7 +313,11 @@ button {
 }
 .sheet h2 { margin: 0; font-size: 15px; }
 .field { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
-.mono-path { word-break: break-all; }
+.connect-fields { display: grid; gap: 12px; max-height: 250px; overflow-y: auto; }
+.connect-fields .field { min-width: 0; }
+.connect-fields input { color: var(--text); }
+.mono-path { overflow-wrap: anywhere; user-select: text; }
+#binding-hint { text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
 
 .picker-grid {
   display: grid;

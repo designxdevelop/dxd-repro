@@ -6,23 +6,38 @@ Record a bug, talk through what should have happened, and press **Stop**. Repro 
 
 ## Start on a Mac
 
-1. Open **Repro.app** on macOS 15 or later. Its menu bar icon opens the recorder and **Library** opens your recordings in the [local web workspace](http://127.0.0.1:4319/?view=library). See [build from source](#build-from-source) below.
-2. Open **Settings** (gear icon) to set up speech transcription with one click: download the local Whisper model (`brew install openai-whisper` + **Download Whisper model**), or paste an OpenAI API key to enable cloud transcription and optional **Astra video review**—no `.env` edits or restarts needed.
-3. Choose **Connect repo** and select the root of a trusted Git checkout. Review is read-only by default. Enable **Allow local edits** for fixes (including while you have uncommitted work in progress, or require a clean working tree in repository settings).
-4. Choose **Screen or window**, **Simulator or emulator**, **iPhone or iPad via USB**, or **Android via USB**. Turn on the Mac mic for narration.
-5. Confirm **On stop → Run Codex** (or **Send to MCP** / **Save draft**). Start recording, demonstrate the problem, and right-click the timer (or press `⌃⇧M`) to mark moments.
-6. Stop, then open the result in the library to view **live agent output**, an **inline Git diff**, or click **Copy for agent** to paste a ready-made Markdown report with local MP4, frame, and transcript paths into Claude Code, Cursor, or any coding agent. Repro never commits or pushes.
+1. Open **Repro.app** on macOS 15 or later. Use the compact menu bar recorder for quick captures. Choose **Open Repro** to browse the full library in a desktop window.
+2. Choose **Add repository** to save your Git checkouts. Use **Settings** to configure local Whisper transcription or optional OpenAI transcription and Astra video review.
+3. Select a workspace and check **On stop**. Choose **Record** for a screen or window, or open the menu bar recorder for a simulator or USB device. Turn on the Mac microphone for narration.
+4. Start recording and demonstrate the bug. Right-click the timer or press `⌃⇧M` to mark a moment.
+5. Stop and open the recording to edit notes, read the agent’s reply or inspect the Git diff. Repro never commits or pushes.
 
 No repository is required to try the recorder. Open the included [12-second cart example](public/example.mp4) in the library to try playback, markers, transcript, and **Copy for agent**.
 
 <br clear="right">
 
+## Browse recordings and sessions
+
+Choose **Open Repro** from the Mac menu bar or Windows tray. **Recordings** shows playable videos with notes, markers and transcripts. **Sessions** shows the latest Codex run or MCP activity for each recording, including work in progress, agent replies and changes to review. Search by project, recording title, notes, transcript, changed file or reply. A rerun replaces the earlier result for that recording.
+
+Choose **All workspaces** to browse across projects without changing where the next recording goes. Closing the window leaves the quick recorder available. **Open Repro** brings you back to the same view.
+
+## Work with multiple repositories
+
+Each project has its own recordings, saved Git checkout and **On stop** choice. The desktop window shares those choices with the Mac menu bar or Windows tray recorder and the [local web app](http://127.0.0.1:4319/).
+
+1. **Connect once.** Select **Add repository** in the sidebar or the recorder’s workspace menu. Choose up to 16 folders together with Command-click on Mac or Ctrl-click on Windows. In a browser, use **Add another folder**. Give each workspace a distinct name.
+2. **Choose before recording.** Select a workspace and choose **Run Codex** to send the next clip to its checkout. Bulk connections start with **Save draft** and read-only access. A single connection selects **Run Codex** with the access you chose.
+3. **Or choose after recording.** Save a private draft. Open the recording or its **…** menu and select **Send to repository**. Check the folder and permissions, then choose **Run Codex**. The clip and annotations move to that project. Only the selected checkout receives the run.
+
+Use **New project** for a project without a checkout. To move an MCP recording, first choose **Return to drafts**. Replacing a checkout invalidates its old automatic destination and phone permissions. [Learn about repository access](docs/agent.md#saved-repositories).
+
 ## Recording surfaces
 
 | Surface | How it works |
 | --- | --- |
-| [Mac menu bar](docs/mac.md) | Record a screen, app, window, or simulator while keeping the timer in the menu bar. |
-| [Windows system tray](docs/windows.md) | Record a screen, window, system loopback audio, mic, or Android USB device from Windows 10/11. |
+| [Mac app](docs/mac.md) | Record a screen, app, window, or simulator while keeping the timer in the menu bar. |
+| [Windows app](docs/windows.md) | Record a screen, window, system loopback audio, mic, or Android USB device from Windows 10/11. |
 | [USB phone](docs/usb.md) | Capture a trusted iPhone, iPad, or Android screen by cable while narrating on your mic—no phone app required. |
 | [Web recorder](http://127.0.0.1:4319/) | Use your browser’s sharing picker, pause, mark moments, or drag-and-drop an MP4, WebM, or MOV. |
 

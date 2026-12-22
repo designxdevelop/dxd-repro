@@ -43,7 +43,7 @@ if (config.dev) {
   closeVite = () => vite.close()
 } else {
   app.use(express.static(dist))
-  app.get(['/recordings/:id', '/setup/:page'], (_req, res) => { res.sendFile(resolve(dist, 'index.html')) })
+  app.get(['/recordings/:id', '/setup/:page'], (_req, res) => { res.sendFile('index.html', { root: dist }) })
 }
 server.listen(port, host, () => {
   const address = server.address()

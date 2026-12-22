@@ -1,17 +1,31 @@
 # Repro for Windows
 
-Repro runs on **Windows 10 and Windows 11 (x64)** via a system tray app that bundles Node.js and LGPL FFmpeg/FFprobe.
+Repro runs on **Windows 10 and Windows 11 (x64)**. The app includes a desktop workspace, a system tray recorder, Node.js and LGPL FFmpeg/FFprobe.
 
 ## Using Repro on Windows
 
-1. Open **Repro** (from the Start Menu shortcut or portable zip). Click the coral circle in the system tray to open the recorder. **Library** opens your workspace at [http://127.0.0.1:4319/?view=library](http://127.0.0.1:4319/?view=library).
-2. Open **Settings** (gear icon) to enable speech transcription (`pip install openai-whisper` + **Download Whisper model**, or add an OpenAI API key) and set Codex CLI options.
-3. Choose **Connect repo** to pick a trusted Git working tree folder, or pick **Screen or window** / **Android via USB** right from the tray.
+1. Launch **Repro** from Start or the portable ZIP. The compact recorder opens by the system tray. Click the coral tray icon to show or hide it.
+2. Select **Add repository** in the full window’s sidebar or the tray workspace menu. Ctrl-click to select up to 16 trusted Git folders together. Check the workspace names before saving.
+3. Choose a workspace, check **On stop**, then select **Start recording**. Choose the screen or window to capture, or select **Android via USB** before starting.
 4. During screen recording, Repro captures your selected display/window, optional **PC microphone**, and optional **System audio** (WASAPI loopback).
    - Click **Hide** to keep recording without the controls. Click the Repro tray icon or press `Ctrl+Shift+H` to show or hide them.
    - Press `Ctrl+Shift+M` to mark a moment and `Ctrl+Shift+R` to stop, even when hidden. If a shortcut is unavailable, right-click Repro in the tray and choose **Mark moment** or **Stop recording**.
 5. **Android via USB** downloads Genymobile's checksum-pinned Windows `scrcpy` + `adb` tools into `%LOCALAPPDATA%\Repro\Tools`.
    - *iPhone/iPad note:* Windows has no native USB screen capture driver equivalent to macOS CoreMediaIO, so iPhone capture on Windows uses **Settings → Pair phone (beta)** over Wi-Fi.
+
+### Browse recordings and sessions
+
+Choose **Open Repro** at the bottom of the recorder or right-click the tray icon and select **Open Repro**. Closing the full window keeps your edits and uploads active. **Open Repro** brings back the same view. To jump straight to recordings, choose **Open library** from the tray menu. **Record** in the full window brings up the recorder with the selected workspace ready for you to confirm.
+
+### Choose where a recording goes
+
+Each workspace has its own library, Git folder and **On stop** choice. A batch starts with **Save draft** and read-only access in each workspace. Connecting a single folder with **Connect for review** selects **Run Codex** for that folder. You can switch to **Save draft** before recording and select the destination later. **Allow local edits** only applies to the selected checkout.
+
+Switching workspaces during capture leaves that recording tied to its original destination. If a repository is replaced or disconnected before an upload finishes, the tray keeps the local file for recovery. Choose **Show local recordings** to find it.
+
+Open **Settings** to configure Codex or speech transcription (`pip install openai-whisper` and **Download Whisper model**, or add an OpenAI API key). You can still access the [local web workspace](http://127.0.0.1:4319/?view=library) in a browser. To stop the app and its managed workspace, right-click the tray icon and choose **Quit Repro**.
+
+### Updates and local data
 
 Starting with 0.1.4, installed copies check for updates 30 seconds after launch and every six hours while idle. Repro downloads newer signed installers and applies them on normal quit. Users of 0.1.3 and the portable ZIP can [download the installer](https://designxdevelop.com/repro/).
 

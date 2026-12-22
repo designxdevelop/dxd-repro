@@ -111,6 +111,7 @@ export const MAX_BYTES = 1_073_741_824
 export const MAX_DURATION_MS = 30 * 60_000
 export const CHUNK_SIZE = 5 * 1024 * 1024
 export const MAX_MARKERS = 100
+export const MAX_REPO_BATCH = 16
 export const DEFAULT_PROJECT = 'General'
 
 export function agentActive(item: Recording) {

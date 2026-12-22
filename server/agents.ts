@@ -1,6 +1,7 @@
-import { agentActive, type AgentRun, type Recording, type Repository, type Workspace } from '../shared/types.ts'
+import { agentActive, MAX_REPO_BATCH, type AgentRun, type Metadata, type Recording, type Repository, type Workspace } from '../shared/types.ts'
 import { captureLocalDiff, runLocalAgent, validateRepo } from '../scripts/agent.ts'
 import { findExecutable } from './media.ts'
+import { markersWithin } from './recordings.ts'
 import { reviewVideo } from './astra.ts'
 import type { SettingsStore } from './settings.ts'
 import { nameSchema, now, RequestError, Store } from './store.ts'
@@ -16,6 +17,8 @@ const bindingSchema = z.strictObject({
   astra: z.boolean().optional(),
   model: z.string().trim().regex(modelPattern).optional(),
 })
+
+const batchSchema = z.array(bindingSchema.pick({ project: true, repo: true })).min(1).max(MAX_REPO_BATCH)
 
 const updateBindingSchema = z.strictObject({
   repo: z.string().trim().min(1).max(2048).optional(),
@@ -116,13 +119,34 @@ export class Agents {
     return this.store.linkRepo({ ...input, repo })
   }
 
+  async bindMany(data: unknown) {
+    this.requireLocal()
+    const inputs = batchSchema.parse(data)
+    const roots = new Set<string>()
+    const bindings = []
+    // Validate everything before changing any project. Bulk connections never grant edits.
+    for (const { project, repo } of inputs) {
+      const root = await validateRepo(repo, false).catch(() => {
+        throw new RequestError(400, `Choose the root of a trusted Git repository for “${project}”.`)
+      })
+      const key = process.platform === 'win32' ? root.toLowerCase() : root
+      if (roots.has(key)) throw new RequestError(400, 'Choose a different Git folder for each project.')
+      roots.add(key)
+      bindings.push({ project, repo: root, apply: false })
+    }
+    return this.store.linkRepos(bindings)
+  }
+
+  private checkIdle(id: string) {
+    if (this.store.list().some(item => item.run?.repositoryId === id && agentActive(item))) {
+      throw new RequestError(409, 'Stop active runs for this repository before changing its settings.')
+    }
+  }
+
   async update(id: string, data: unknown): Promise<Repository> {
     this.requireLocal()
     const existing = this.store.repositories().find(item => item.id === id)
     if (!existing) throw new RequestError(404, 'Repository connection not found.')
-    if (this.store.list().some(item => item.run?.repositoryId === id && agentActive(item))) {
-      throw new RequestError(409, 'Stop active runs for this repository before changing its settings.')
-    }
     const input = updateBindingSchema.parse(data)
     const apply = input.apply ?? existing.apply
     const allowDirty = input.allowDirty ?? existing.allowDirty
@@ -135,14 +159,14 @@ export class Agents {
     } catch {
       throw new RequestError(400, 'Enter the full path to a trusted Git repository root.')
     }
+    // A recording could have arrived during the asynchronous Git check.
+    this.checkIdle(id)
     return this.store.updateRepo(id, { repo, apply, allowDirty, astra, model })
   }
 
   unlink(id: string) {
     this.requireLocal()
-    if (this.store.list().some(item => item.run?.repositoryId === id && agentActive(item))) {
-      throw new RequestError(409, 'Stop active runs for this repository before disconnecting it.')
-    }
+    this.checkIdle(id)
     this.store.unlinkRepo(id)
   }
 
@@ -154,10 +178,18 @@ export class Agents {
     return { repositoryId: id, apply: repo.apply, allowDirty: repo.allowDirty, state: 'waiting' }
   }
 
-  start(id: string, repositoryId: string) {
+  start(id: string, repositoryId: string, edits?: { metadata: Metadata; expectedUpdatedAt: string }) {
     const item = this.store.change(id, item => {
       if (!item.durationMs || item.sharedAt || item.sendWhenReady || agentActive(item)) {
         throw new RequestError(409, 'Use a ready, private recording to start a local run.')
+      }
+      if (edits) {
+        if (item.updatedAt !== edits.expectedUpdatedAt) {
+          throw new RequestError(409, 'The recording changed. Refresh and select the repository again.')
+        }
+        // Saving the notes, moving the draft and planning the run share a transaction.
+        // The destination must already exist and match both the project and binding ID.
+        Object.assign(item, edits.metadata, { markers: markersWithin(edits.metadata.markers, item.durationMs) })
       }
       item.run = this.plan(repositoryId, item.project)
       item.status = 'in_progress'

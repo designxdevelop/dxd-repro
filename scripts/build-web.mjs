@@ -31,7 +31,7 @@ On macOS, Repro shares the Mac app’s workspace at \`~/Library/Application Supp
 ## Optional setup
 
 - For a separate private storage location, copy \`.env.example\` to \`.env\`, set \`REPRO_DATA_DIR\` to an absolute directory outside this bundle and run \`node --env-file=.env server/index.mjs\`. Keep settings and recordings private. Leave the server on loopback.
-- Install Git and a signed-in Codex CLI for direct runs. Connect a repository in Repro, choose the project, then select **Run Codex** when recording.
+- Install Git and a signed-in Codex CLI for direct runs. Open the project menu and choose **Add repository**. Use **Add another folder** to save multiple workspaces. Choose a workspace before recording, or save a draft and use **Send to repository** later.
 - To use the inbox in Codex, install the plugin from the local workspace. For manual installation, run \`node scripts/install-plugin.mjs\` and enter a Repro connection key at the hidden prompt. Other MCP clients can use \`http://127.0.0.1:4319/mcp\` with a project connection key as their bearer token.
 
 See \`Licenses/\` for Repro and third-party notices.

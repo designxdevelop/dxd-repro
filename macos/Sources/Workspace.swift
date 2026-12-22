@@ -20,6 +20,8 @@ struct Repository: Codable, Identifiable, Equatable {
     let allowDirty: Bool?
     let astra: Bool?
 
+    var folderName: String { URL(fileURLWithPath: repo).lastPathComponent }
+
     init(id: String, project: String, repo: String, apply: Bool, allowDirty: Bool? = nil, astra: Bool? = nil) {
         self.id = id
         self.project = project
@@ -27,6 +29,17 @@ struct Repository: Codable, Identifiable, Equatable {
         self.apply = apply
         self.allowDirty = allowDirty
         self.astra = astra
+    }
+}
+
+struct RepositoryChoice: Encodable, Identifiable {
+    let repo: String
+    var project: String
+    var id: String { repo }
+
+    init(_ folder: URL) {
+        repo = folder.path
+        project = folder.lastPathComponent
     }
 }
 
@@ -218,7 +231,27 @@ actor WorkspaceClient {
         var items: [URLQueryItem] = []
         if let project { items.append(URLQueryItem(name: "project", value: project)) }
         items.append(contentsOf: query)
-        return items.isEmpty ? url : url.appending(queryItems: items)
+        guard !items.isEmpty, var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
+        parts.queryItems = items
+        // URLSearchParams treats a literal plus as a space.
+        parts.percentEncodedQuery = parts.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
+        return parts.url ?? url
+    }
+
+    // URLSession and WebKit use separate cookie stores. Only the local owner's
+    // HttpOnly session is shared, never the password or arbitrary browser cookies.
+    var ownerCookie: HTTPCookie? {
+        session.configuration.httpCookieStorage?.cookies(for: origin)?.first { $0.name == "repro" }
+    }
+
+    func setOwnerCookie(_ cookie: HTTPCookie?) {
+        let store = session.configuration.httpCookieStorage
+        if let cookie {
+            guard cookie.name == "repro", cookie.domain == origin.host, cookie.path == "/", cookie.isHTTPOnly else { return }
+            store?.setCookie(cookie)
+        } else if let old = ownerCookie {
+            store?.deleteCookie(old)
+        }
     }
 
     private func call(_ route: String, method: String = "GET", body: Data? = nil,
@@ -254,11 +287,16 @@ actor WorkspaceClient {
         _ = try await call("login", method: "POST", body: JSONEncoder().encode(["password": password]))
     }
 
-    func connect(folder: URL, project: String, apply: Bool, allowDirty: Bool = true, astra: Bool, workspaceID: String) async throws -> Repository {
+    func connect(_ choice: RepositoryChoice, apply: Bool, allowDirty: Bool, astra: Bool, workspaceID: String) async throws -> Repository {
         struct Input: Encodable { let project: String; let repo: String; let apply: Bool; let allowDirty: Bool; let astra: Bool }
-        let body = Input(project: project, repo: folder.path, apply: apply, allowDirty: allowDirty, astra: astra)
+        let body = Input(project: choice.project, repo: choice.repo, apply: apply, allowDirty: allowDirty, astra: astra)
         let response = try await call("repositories", method: "POST", body: JSONEncoder().encode(body), workspaceID: workspaceID)
         return try JSONDecoder().decode(Repository.self, from: response)
+    }
+
+    func connect(_ choices: [RepositoryChoice], workspaceID: String) async throws -> [Repository] {
+        let response = try await call("repositories/batch", method: "POST", body: JSONEncoder().encode(choices), workspaceID: workspaceID)
+        return try JSONDecoder().decode([Repository].self, from: response)
     }
 
     func savePreferences(project: String?, delivery: [String: String]?, workspaceID: String) async throws {

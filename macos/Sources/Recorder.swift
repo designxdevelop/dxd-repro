@@ -32,7 +32,14 @@ final class Recorder {
     private(set) var progress = 0.0
     private(set) var current: Take?
     private(set) var signIn = false
-    private(set) var loading = false
+    private(set) var loading = false {
+        didSet {
+            if !loading {
+                for waiter in pendingLoads { waiter.resume() }
+                pendingLoads.removeAll()
+            }
+        }
+    }
     private(set) var installingTools = false
     var error: String?
     var notice: String?
@@ -41,10 +48,14 @@ final class Recorder {
     @ObservationIgnored private var startTime: TimeInterval = 0
     @ObservationIgnored private var capture: (any Capturing)?
     @ObservationIgnored private var discarded = false
-    @ObservationIgnored private var lastPreferencesSignature: String?
+    @ObservationIgnored private var savingPreferences: Task<Void, Never>?
+    @ObservationIgnored private var pendingLoads: [CheckedContinuation<Void, Never>] = []
     @ObservationIgnored var statusChanged: () -> Void = {}
     @ObservationIgnored var openPanel: () -> Void = {}
     @ObservationIgnored var hidePanel: () -> Void = {}
+    @ObservationIgnored var openWorkspace: (URL) -> Void = { _ in }
+    var resumeWorkspace: (() -> Void)?
+    @ObservationIgnored var signedIn: () async -> Void = {}
 
     init(runtime: WorkspaceRuntime = WorkspaceRuntime(), outbox: Outbox = Outbox(), defaults: UserDefaults = .standard) {
         self.runtime = runtime
@@ -90,7 +101,8 @@ final class Recorder {
         case .codex:
             guard let repo = binding else { return "Choose a repository for \(project)." }
             let action = repo.apply ? "can edit local files" : "will review without editing"
-            return "Codex \(action) in \(project)." + (repo.astra == true ? " Astra sends frames and audio to OpenAI." : "")
+            let location = repo.folderName == project ? project : "\(project) (\(repo.folderName))"
+            return "Codex \(action) in \(location)." + (repo.astra == true ? " Astra sends frames and audio to OpenAI." : "")
         }
     }
     var status: String {
@@ -111,11 +123,22 @@ final class Recorder {
         guard let ws = workspace else { return }
         let client = runtime.client
         let workspaceID = ws.workspaceId
-        Task { try? await client.savePreferences(project: project, delivery: delivery, workspaceID: workspaceID) }
+        // A slow response from an earlier switch must not overwrite the next
+        // workspace or delivery choice. Refreshes also wait for this queue.
+        let previous = savingPreferences
+        savingPreferences = Task { [weak self] in
+            await previous?.value
+            do { try await client.savePreferences(project: project, delivery: delivery, workspaceID: workspaceID) }
+            catch {
+                if self?.workspace?.workspaceId == workspaceID {
+                    self?.notice = "Couldn’t sync the recording destination. Check the workspace and On stop setting."
+                }
+            }
+        }
     }
 
     func choose(project: String) {
-        guard !working, workspace?.projects.contains(project) == true else { return }
+        guard !working, !loading, workspace?.projects.contains(project) == true else { return }
         self.project = project
         defaults.set(project, forKey: key)
         restoreChoice()
@@ -123,7 +146,7 @@ final class Recorder {
     }
 
     func choose(delivery: Delivery) {
-        guard !working, !offline else { return }
+        guard !working, !loading, !offline else { return }
         var preference = delivery.rawValue
         if delivery == .codex {
             guard let binding, canRun else { return }
@@ -146,12 +169,7 @@ final class Recorder {
         guard !working else { return }
         self.workspace = workspace
         signIn = false
-        let serverPrefs = workspace.preferences?.workspaceId == workspace.workspaceId ? workspace.preferences : nil
-        let signature = serverPrefs.map { prefs in
-            (prefs.project ?? "") + "|" + (prefs.delivery ?? [:]).sorted { $0.key < $1.key }.map { "\($0.key)=\($0.value)" }.joined(separator: ",")
-        }
-        if let serverPrefs, signature != lastPreferencesSignature {
-            lastPreferencesSignature = signature
+        if let serverPrefs = workspace.preferences, serverPrefs.workspaceId == workspace.workspaceId {
             if let serverProject = serverPrefs.project, workspace.projects.contains(serverProject) {
                 defaults.set(serverProject, forKey: key)
             }
@@ -160,8 +178,6 @@ final class Recorder {
                     defaults.set(value, forKey: key + ".delivery." + proj)
                 }
             }
-        } else if serverPrefs == nil {
-            lastPreferencesSignature = nil
         }
         let name = defaults.string(forKey: key) ?? "General"
         project = workspace.projects.contains(name) ? name : workspace.projects.first ?? "General"
@@ -173,6 +189,7 @@ final class Recorder {
         loading = true
         defer { loading = false }
         do {
+            await savingPreferences?.value
             let fresh = try await runtime.connect()
             if workspace == nil { error = nil }
             update(fresh)
@@ -187,9 +204,20 @@ final class Recorder {
         }
     }
 
+    /// A refresh already in progress may have read the previous project.
+    /// Wait for it, then read the selection saved by the Record button.
+    func refreshForScreenRequest() async {
+        let id = screenRequestID
+        while loading && screenRequested {
+            await withCheckedContinuation { pendingLoads.append($0) }
+        }
+        if screenRequested, id == screenRequestID { await refresh() }
+    }
+
     func login(_ password: String) async {
         do {
             try await runtime.client.login(password)
+            await signedIn()
             self.error = nil
             await refresh()
         } catch { show(error) }
@@ -206,28 +234,64 @@ final class Recorder {
         } catch { show(error) }
     }
 
-    func link(_ folder: URL, project: String, apply: Bool, allowDirty: Bool = true, astra: Bool) async {
-        guard let workspace, !working, !loading else { return }
+    @discardableResult
+    func link(_ choices: [RepositoryChoice], apply: Bool, allowDirty: Bool = true, astra: Bool) async -> Bool {
+        guard let first = choices.first, let workspace, !working, !loading else { return false }
         self.error = nil
         loading = true
+        defer { loading = false }
+        let client = runtime.client
         do {
-            let repo = try await runtime.client.connect(folder: folder, project: project, apply: apply,
-                                                        allowDirty: allowDirty, astra: astra,
-                                                        workspaceID: workspace.workspaceId)
-            update(try await runtime.client.fetch())
-            choose(project: repo.project)
-            choose(delivery: .codex)
-        } catch { show(error) }
-        loading = false
+            let added: [Repository]
+            if choices.count == 1 {
+                added = [try await client.connect(first, apply: apply, allowDirty: allowDirty, astra: astra,
+                                                  workspaceID: workspace.workspaceId)]
+            } else {
+                added = try await client.connect(choices, workspaceID: workspace.workspaceId)
+            }
+            let fresh = try await client.fetch()
+            guard fresh.workspaceId == workspace.workspaceId, let selected = added.first,
+                  added.count == choices.count, added.allSatisfy(fresh.repositories.contains) else {
+                throw CaptureError("The workspace changed. Refresh and check your repositories.")
+            }
+            update(fresh)
+            project = selected.project
+            defaults.set(project, forKey: key)
+            // Bulk setup never opts a recording into automatic delivery.
+            var preferences: [String: String] = [:]
+            for repo in added {
+                let choice = added.count == 1 ? repo.id : Delivery.draft.rawValue
+                defaults.set(choice, forKey: key + ".delivery." + repo.project)
+                preferences[repo.project] = choice
+            }
+            restoreChoice()
+            syncPreferences(project: project, delivery: preferences)
+            return true
+        } catch {
+            show(error)
+            return false
+        }
     }
 
     func open(_ path: String = "", query: [URLQueryItem] = []) {
         hidePanel()
-        NSWorkspace.shared.open(runtime.client.browserURL(path, project: project, query: query))
+        openWorkspace(runtime.client.browserURL(path, project: workspace == nil ? nil : project, query: query))
     }
 
     func openLibrary() {
         open("", query: [URLQueryItem(name: "view", value: "library")])
+    }
+
+    var canOpenRepro: Bool { resumeWorkspace != nil || workspace != nil || signIn }
+
+    func openRepro() {
+        guard canOpenRepro else { return }
+        if let resumeWorkspace {
+            hidePanel()
+            resumeWorkspace()
+        } else {
+            openLibrary()
+        }
     }
 
     func reveal(_ take: Take? = nil) {

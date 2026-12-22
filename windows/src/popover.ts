@@ -1,6 +1,8 @@
 import { startAndroidCapture, startScreenCapture, type ActiveCapture } from './capture.ts'
 import type { ReproDesktopApi } from './preload.ts'
 import type { CaptureSource, DeliveryMode, DesktopBridgeState } from './types.ts'
+import { savedDelivery, suggestWorkspaces } from './workspace.ts'
+import { DEFAULT_PROJECT } from '../../shared/types.ts'
 
 declare global {
   interface Window {
@@ -13,7 +15,7 @@ const el = <T extends HTMLElement>(id: string) => document.getElementById(id) as
 
 let current: DesktopBridgeState | null = null
 let activeCapture: ActiveCapture | null = null
-let connectFolder: string | null = null
+let connectFields: { repo: string; input: HTMLInputElement }[] = []
 let pickingScreen: symbol | null = null
 let showNotes = false
 
@@ -61,6 +63,10 @@ function renderConnectSheet() {
   const sheet = el('connect-sheet')
   const main = el('main-content')
   const picker = el('source-picker-sheet')
+  const busy = !!pickingScreen || !!connectFields.length || current?.phase !== 'idle'
+  el<HTMLSelectElement>('project-select').disabled = busy || !current?.workspace || current.loading
+  el<HTMLButtonElement>('settings-btn').disabled = busy || !current?.workspace
+  el<HTMLButtonElement>('more-btn').disabled = busy
   if (pickingScreen) {
     sheet.hidden = true
     picker.hidden = false
@@ -69,51 +75,66 @@ function renderConnectSheet() {
     return
   }
   picker.hidden = true
-  if (!connectFolder) {
+  if (!connectFields.length) {
     sheet.hidden = true
     main.hidden = false
     return
   }
   sheet.hidden = false
   main.hidden = true
-  el('connect-path').textContent = connectFolder
-  const apply = el<HTMLInputElement>('connect-apply').checked
+  const batch = connectFields.length > 1
+  el('connect-title').textContent = batch ? 'Add ' + connectFields.length + ' repositories' : 'Add repository'
+  el('connect-apply-wrap').hidden = batch
+  const apply = !batch && el<HTMLInputElement>('connect-apply').checked
+  el('connect-apply-hint').hidden = batch
   el('connect-apply-hint').textContent = apply
     ? 'Codex can modify files in this checkout. Review changes in Git before committing.'
     : 'Codex will investigate and reply without editing files.'
   el('connect-dirty-wrap').hidden = !apply
   const hasAstra = Boolean(current?.workspace?.astra)
-  el('connect-astra-wrap').hidden = !hasAstra
-  el('connect-astra-link').hidden = hasAstra
+  el('connect-astra-wrap').hidden = batch || !hasAstra
+  el('connect-astra-link').hidden = batch || hasAstra
+  el('connect-destination').textContent = batch
+    ? 'Each repository gets its own read-only workspace. On stop, Repro saves a draft.'
+    : 'On stop, Repro starts Codex in this folder. Recording content and code may go to your model provider.'
   const btn = el<HTMLButtonElement>('connect-submit')
-  btn.textContent = apply ? 'Connect & allow edits' : 'Connect for review'
-  const proj = el<HTMLInputElement>('connect-project').value.trim()
-  btn.disabled = Boolean(current?.loading) || !proj || proj.length > 100
+  btn.textContent = batch ? 'Add ' + connectFields.length + ' workspaces' : apply ? 'Connect & allow edits' : 'Connect for review'
+  const names = connectFields.map(field => field.input.value.trim().toLowerCase())
+  const duplicate = new Set(names).size !== names.length
+  btn.disabled = Boolean(current?.loading) || duplicate || names.some(name => !name)
+  el<HTMLButtonElement>('connect-cancel').disabled = Boolean(current?.loading)
   const errEl = el('connect-error')
-  if (current?.error) {
-    errEl.textContent = current.error
-    errEl.hidden = false
-  } else {
-    errEl.hidden = true
-  }
+  errEl.textContent = duplicate ? 'Give each workspace a different name.' : current?.error ?? ''
+  errEl.hidden = !errEl.textContent
   scheduleResize()
 }
 
 function render(s: DesktopBridgeState) {
   current = s
+  // A hidden source picker may belong to a different workspace. On reopening
+  // the tray, show the refreshed destination before accepting any source.
+  if (s.loading && pickingScreen) {
+    pickingScreen = null
+    el('picker-grid').replaceChildren()
+  }
   const projects = s.workspace?.projects ?? [s.project]
+  const byProject = new Map(s.workspace?.repositories?.map(repo => [repo.project, repo]))
+  const repo = byProject.get(s.project)
   const projSelect = el<HTMLSelectElement>('project-select')
   projSelect.innerHTML = ''
   for (const name of projects) {
     const opt = document.createElement('option')
     opt.value = name
-    opt.textContent = name
+    const checkout = byProject.get(name)
+    const folder = checkout?.repo.split(/[\\/]/).filter(Boolean).at(-1)
+    opt.textContent = folder && folder !== name ? name + ' · ' + folder : name
     if (name === s.project) opt.selected = true
     projSelect.appendChild(opt)
   }
-  projSelect.disabled = s.phase !== 'idle' || !s.workspace || Boolean(connectFolder)
-  el<HTMLButtonElement>('settings-btn').disabled = !s.workspace || s.phase !== 'idle'
-  el<HTMLButtonElement>('more-btn').disabled = s.phase !== 'idle'
+  if (s.workspace && s.workspace.localAgent !== 'remote') {
+    projSelect.append(new Option('Add repository…', ''))
+  }
+  projSelect.title = repo ? repo.project + ' · ' + repo.repo : s.project
 
   const timer = el('timer-display')
   timer.textContent = s.phase === 'idle' ? '00:00' : formatTime(s.elapsedSec)
@@ -171,22 +192,21 @@ function render(s: DesktopBridgeState) {
 
     const delSel = el<HTMLSelectElement>('delivery-select')
     delSel.value = s.delivery
-    delSel.disabled = offline
+    delSel.disabled = offline || s.loading
 
-    const repo = s.workspace?.repositories?.find(r => r.project === s.project)
     const bindHint = el<HTMLButtonElement>('binding-hint')
     const delHint = el('delivery-hint')
-    if (!offline && s.delivery === 'codex' && repo) {
-      bindHint.textContent = repo.apply ? 'Codex can edit local files' : 'Codex will review without editing'
-      bindHint.title = repo.repo + ' · Edit repository settings'
-      bindHint.hidden = false
-      delHint.hidden = true
-    } else if (!offline && s.delivery === 'mcp') {
-      bindHint.hidden = true
+    bindHint.hidden = !repo || offline
+    if (repo) {
+      const mode = s.delivery !== 'codex' ? 'Connected repo' : repo.apply ? 'Local edits' : 'Review only'
+      const folder = repo.repo.split(/[\\/]/).filter(Boolean).at(-1) || repo.repo
+      bindHint.textContent = mode + ' · ' + folder
+      bindHint.title = repo.repo + ' · Manage repository'
+    }
+    if (!offline && s.delivery === 'mcp') {
       delHint.textContent = `Agents connected to ${s.project} can read this clip.`
       delHint.hidden = false
     } else {
-      bindHint.hidden = true
       delHint.hidden = true
     }
 
@@ -195,6 +215,7 @@ function render(s: DesktopBridgeState) {
     if (notesEl.value !== s.notes) notesEl.value = s.notes
 
     const primary = el<HTMLButtonElement>('primary-btn')
+    el('request-cancel').hidden = !s.screenRequested
     if (needsAndroid) {
       primary.textContent = s.installingTools ? 'Installing Android USB tools…' : 'Install Android USB tools'
       primary.disabled = s.installingTools
@@ -224,7 +245,9 @@ function render(s: DesktopBridgeState) {
     if (s.pending.length) {
       outboxRow.hidden = false
       el('outbox-folder-btn').textContent = `Saved on PC (${s.pending.length})`
-      const retryable = s.workspace?.media ? s.pending.find(item => item.workspaceId === s.workspace?.workspaceId) : undefined
+      const ws = s.workspace
+      const retryable = ws?.media ? s.pending.find(item => item.workspaceId === ws.workspaceId &&
+        (!item.repositoryId || savedDelivery(ws, item.project, item.repositoryId) === 'codex')) : undefined
       const retryBtn = el<HTMLButtonElement>('outbox-retry-btn')
       retryBtn.hidden = !retryable
       if (retryable) {
@@ -250,17 +273,16 @@ function render(s: DesktopBridgeState) {
   const footer = el('footer')
   footer.hidden = s.phase !== 'idle'
   if (s.phase === 'idle') {
-    const hasRepo = Boolean(s.workspace?.repositories?.some(r => r.project === s.project))
     const footConnect = el<HTMLButtonElement>('footer-connect-btn')
-    if (!hasRepo && !offline) {
-      footConnect.textContent = 'Connect repo'
-      footConnect.onclick = () => void openFolderPicker()
+    footConnect.disabled = !s.workspace || s.loading
+    if (!repo && !offline) {
+      footConnect.textContent = 'Add repository'
+      footConnect.onclick = () => void openFolderPicker(true)
     } else {
       footConnect.textContent = 'Codex & MCP'
-      footConnect.disabled = !s.workspace
       footConnect.onclick = () => { void desktop.openWeb('setup/codex') }
     }
-    el<HTMLButtonElement>('library-btn').disabled = !s.workspace
+    el<HTMLButtonElement>('open-repro-btn').disabled = !s.workspace
     renderLatest(s)
   }
 
@@ -268,21 +290,37 @@ function render(s: DesktopBridgeState) {
   scheduleResize()
 }
 
-async function openFolderPicker() {
+async function openFolderPicker(useCurrent = false) {
   if (!current?.workspace) return
   if (current.workspace.localAgent !== 'ready') {
     await desktop.openWeb('setup/repository')
     return
   }
-  const picked = await desktop.pickFolder()
-  if (!picked) return
-  connectFolder = picked
-  const parts = picked.split(/[\\/]/).filter(Boolean)
-  el<HTMLInputElement>('connect-project').value = parts.at(-1) || 'Project'
+  const picked = await desktop.pickFolders()
+  if (!picked.length || !current?.workspace) return
+  const list = el('connect-fields')
+  list.replaceChildren()
+  const folders = suggestWorkspaces(picked, current.workspace.projects ?? [])
+  if (useCurrent && folders.length === 1 && current.project !== DEFAULT_PROJECT) folders[0].project = current.project
+  connectFields = folders.map(({ repo, project }) => {
+    const label = document.createElement('label')
+    label.className = 'field'
+    const input = document.createElement('input')
+    input.type = 'text'
+    input.maxLength = 100
+    input.value = project
+    const path = document.createElement('span')
+    path.className = 'mono-path small'
+    path.textContent = repo
+    label.append('Workspace name', input, path)
+    list.appendChild(label)
+    return { repo, input }
+  })
   el<HTMLInputElement>('connect-apply').checked = false
   el<HTMLInputElement>('connect-dirty').checked = true
   el<HTMLInputElement>('connect-astra').checked = false
   renderConnectSheet()
+  connectFields[0].input.select()
 }
 
 async function openScreenPicker() {
@@ -393,7 +431,13 @@ function markMoment() {
 
 // Wire DOM events
 el('project-select').addEventListener('change', event => {
-  void desktop.setProject((event.target as HTMLSelectElement).value)
+  const select = event.target as HTMLSelectElement
+  if (!select.value) {
+    select.value = current?.project ?? ''
+    void openFolderPicker()
+    return
+  }
+  void desktop.setProject(select.value)
 })
 el('settings-btn').addEventListener('click', () => { void desktop.openWeb('setup/settings') })
 el('more-btn').addEventListener('click', event => {
@@ -445,10 +489,14 @@ el('sys-audio-check').addEventListener('change', event => {
 
 el('delivery-select').addEventListener('change', event => {
   const mode = (event.target as HTMLSelectElement).value as DeliveryMode
-  if (mode === 'codex' && current && !current.workspace?.repositories?.some(r => r.project === current?.project)) {
-    (event.target as HTMLSelectElement).value = current.delivery
-    void openFolderPicker()
-    return
+  if (mode === 'codex' && current?.workspace) {
+    const repo = current.workspace.repositories?.find(r => r.project === current?.project)
+    if (savedDelivery(current.workspace, current.project, repo?.id) !== 'codex') {
+      (event.target as HTMLSelectElement).value = current.delivery
+      if (repo) void desktop.openWeb('setup/repository')
+      else void openFolderPicker(true)
+      return
+    }
   }
   void desktop.setDelivery(mode)
 })
@@ -482,30 +530,31 @@ el('picker-cancel').addEventListener('click', () => {
   closeScreenPicker()
   if (current?.screenRequested) void desktop.dismissScreenRequest()
 })
+el('request-cancel').addEventListener('click', () => void desktop.dismissScreenRequest())
 
 el('connect-apply').addEventListener('change', renderConnectSheet)
-el('connect-project').addEventListener('input', renderConnectSheet)
+el('connect-fields').addEventListener('input', renderConnectSheet)
 el('connect-astra-link').addEventListener('click', () => {
-  connectFolder = null
+  connectFields = []
   renderConnectSheet()
   void desktop.openWeb('setup/settings')
 })
 el('connect-cancel').addEventListener('click', () => {
-  connectFolder = null
+  connectFields = []
   renderConnectSheet()
 })
 el('connect-submit').addEventListener('click', async () => {
-  if (!connectFolder) return
+  if (!connectFields.length) return
+  const workspaces = connectFields.map(({ repo, input }) => ({ repo, project: input.value.trim() }))
   const apply = el<HTMLInputElement>('connect-apply').checked
-  await desktop.connectRepo({
-    repo: connectFolder,
-    project: el<HTMLInputElement>('connect-project').value.trim(),
+  const connected = await desktop.connect(workspaces.length > 1 ? { workspaces } : {
+    ...workspaces[0],
     apply,
     allowDirty: apply ? el<HTMLInputElement>('connect-dirty').checked : false,
     astra: el<HTMLInputElement>('connect-astra').checked,
   })
-  if (!current?.error) {
-    connectFolder = null
+  if (connected) {
+    connectFields = []
     renderConnectSheet()
   }
 })
@@ -513,7 +562,7 @@ el('connect-submit').addEventListener('click', async () => {
 el('retry-connect-btn').addEventListener('click', () => { void desktop.refresh() })
 el('transcription-link').addEventListener('click', () => { void desktop.openWeb('setup/settings') })
 el('outbox-folder-btn').addEventListener('click', () => { void desktop.openRecordingsFolder() })
-el('library-btn').addEventListener('click', () => { void desktop.openWeb('', { view: 'library' }) })
+el('open-repro-btn').addEventListener('click', () => { void desktop.openRepro() })
 
 el('hide-btn').addEventListener('click', () => { void desktop.hide() })
 el('mark-btn').addEventListener('click', markMoment)
@@ -531,11 +580,7 @@ el('discard-no').addEventListener('click', () => {
 })
 el('discard-yes').addEventListener('click', () => { void stopRecording(true) })
 
-desktop.onState(next => {
-  const autoPrompt = !pickingScreen && next.screenRequested && next.phase === 'idle'
-  render(next)
-  if (autoPrompt) void openScreenPicker()
-})
+desktop.onState(render)
 desktop.onShortcut(action => {
   if (action === 'mark') markMoment()
   if (action === 'stop') void stopRecording(false)

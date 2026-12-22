@@ -133,6 +133,30 @@ function LiveControls({ session, floating = false }: { session: Capture; floatin
   </div>
 }
 
+export function DeliveryMenu({ delivery, repository, setDelivery, disabled = false }:
+  Pick<RecorderProps, 'delivery' | 'repository' | 'setDelivery'> & { disabled?: boolean }) {
+  const mode = delivery.repositoryId ? 'codex' : delivery.share ? 'mcp' : 'draft'
+  return <div className="destination">
+    <span>On stop</span>
+    <Menu title="On stop" value={mode === 'codex' ? 'Run Codex' : mode === 'mcp' ? 'Send to MCP' : 'Save draft'} disabled={disabled} className="destination-menu" label={
+      mode === 'codex' ? <><GitBranch size={16} /><span>Run Codex</span></> :
+      mode === 'mcp' ? <><McpIcon size={16} /><span>Send to MCP</span></> :
+      <><FileVideo size={16} /><span>Save draft</span></>
+    }>
+      {close => <>
+        <div className="menu-title">When recording stops</div>
+        <Option icon={<Laptop />} selected={mode === 'codex'}
+          detail={repository ? (repository.apply ? 'Allow edits in ' : 'Review only in ') + repository.project : 'Choose a local Git repository'}
+          onClick={() => { close(); setDelivery('codex') }}>Run Codex</Option>
+        <Option icon={<McpIcon />} selected={mode === 'mcp'} detail="Queue for a connected agent"
+          onClick={() => { close(); setDelivery('mcp') }}>Send to MCP</Option>
+        <Option icon={<FileVideo />} selected={mode === 'draft'} detail="Keep private until you send it"
+          onClick={() => { close(); setDelivery('draft') }}>Save draft</Option>
+      </>}
+    </Menu>
+  </div>
+}
+
 export function Recorder({ delivery, repository, setDelivery, createUpload, filePicker, notify, onActive, onHide, media }: RecorderProps) {
   const [prefs, setPrefs] = useState<CapturePreferences>(() => ({ ...defaultPreferences, ...readSetting('capture', {}) }))
   const current = useRef<Capture | null>(null)
@@ -233,7 +257,6 @@ export function Recorder({ delivery, repository, setDelivery, createUpload, file
     } catch { notify('Floating controls are unavailable in this browser.') }
   }
 
-  const mode = delivery.repositoryId ? 'codex' : delivery.share ? 'mcp' : 'draft'
   return <section className="recorder" aria-label="Screen recorder">
     <div className="section-title capture-title">
       <h1>{session ? (session.state === 'paused' ? 'Recording paused' : 'Recording') : 'New recording'}</h1>
@@ -292,25 +315,7 @@ export function Recorder({ delivery, repository, setDelivery, createUpload, file
             </Menu>
           </div>
           <div className="separator" />
-          <div className="destination">
-            <span>On stop</span>
-            <Menu title="On stop" value={mode === 'codex' ? 'Run Codex' : mode === 'mcp' ? 'Send to MCP' : 'Save draft'} disabled={waiting} className="destination-menu" label={
-              mode === 'codex' ? <><GitBranch size={16} /><span>Run Codex</span></> :
-              mode === 'mcp' ? <><McpIcon size={16} /><span>Send to MCP</span></> :
-              <><FileVideo size={16} /><span>Save draft</span></>
-            }>
-              {close => <>
-                <div className="menu-title">When recording stops</div>
-                <Option icon={<Laptop />} selected={mode === 'codex'}
-                  detail={repository ? (repository.apply ? 'Allow edits in ' : 'Review only in ') + repository.project : 'Connect a local Git repository'}
-                  onClick={() => { close(); setDelivery('codex') }}>Run Codex</Option>
-                <Option icon={<McpIcon />} selected={mode === 'mcp'} detail="Queue for a connected agent"
-                  onClick={() => { close(); setDelivery('mcp') }}>Send to MCP</Option>
-                <Option icon={<FileVideo />} selected={mode === 'draft'} detail="Keep private until you send it"
-                  onClick={() => { close(); setDelivery('draft') }}>Save draft</Option>
-              </>}
-            </Menu>
-          </div>
+          <DeliveryMenu delivery={delivery} repository={repository} setDelivery={setDelivery} disabled={waiting} />
           <button className="record-button" type="button" onClick={() => void start()} disabled={!media || waiting}>
             {waiting ? <Spinner /> : supported ? <span className="record-icon" /> : <Upload size={17} />}
             {waiting ? 'Connecting…' : supported ? 'Start recording' : 'Choose video'}

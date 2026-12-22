@@ -11,6 +11,7 @@ import type { Workspace } from '../shared/types.ts'
 
 type Setup = {
   repo: string
+  otherRepo: string
   root: string
   origin: string
   read: () => Promise<Workspace>
@@ -23,7 +24,8 @@ export const test = base.extend<{ setup: Setup }>({
     const dataDir = join(root, 'data')
     const executable = join(root, 'codex-test')
     const repo = join(root, 'Storefront')
-    await promisify(execFile)('git', ['init', '-q', repo])
+    const otherRepo = join(root, 'Dashboard')
+    for (const folder of [repo, otherRepo]) await promisify(execFile)('git', ['init', '-q', '--template=', folder])
     // Verify the real subprocess, media files, prompt and working tree. This
     // executable cannot start a real Codex session or edit a user's checkout.
     await writeFile(executable, `#!/usr/bin/env node
@@ -34,14 +36,14 @@ const args = process.argv.slice(2)
 const images = args.flatMap((v,i) => v === '--image' ? [args[i+1]] : [])
 const video = prompt.match(/full local MP4 at "([^"]+)"/)?.[1]
 if (!video || !fs.existsSync(video) || !images.length || !images.every(img => fs.statSync(img).size > 500)) process.exit(4)
-if (process.cwd() !== path.join(__dirname, 'Storefront')) process.exit(5)
+if (![path.join(__dirname, 'Storefront'), path.join(__dirname, 'Dashboard')].includes(process.cwd())) process.exit(5)
 const sandbox = args[args.indexOf('--sandbox') + 1]
 const model = args[args.indexOf('--model') + 1]
 fs.appendFileSync(path.join(__dirname, 'calls.jsonl'), JSON.stringify({prompt, sandbox, model, cwd:process.cwd()})+'\\n')
 if (prompt.includes('TEST_HOLD')) setTimeout(() => console.log('Late reply'), 30000)
 else {
   if (sandbox === 'workspace-write') fs.writeFileSync('test-result.txt', 'review me')
-  console.log('Verified the supplied recording in Storefront.')
+  console.log('Verified the supplied recording in ' + path.basename(process.cwd()) + '.')
 }
 `, { mode: 0o700 })
     const home = join(root, 'home')
@@ -66,7 +68,7 @@ else process.exit(13)
     const app = createApp({ dataDir })
     const dist = resolve('dist')
     app.app.use(express.static(dist))
-    app.app.get(['/recordings/:id', '/setup/:page'], (_, res) => res.sendFile(join(dist, 'index.html')))
+    app.app.get(['/recordings/:id', '/setup/:page'], (_, res) => res.sendFile('index.html', { root: dist }))
     const server = app.app.listen(0, '127.0.0.1')
     try {
       await once(server, 'listening')
@@ -82,7 +84,7 @@ else process.exit(13)
         return route.abort()
       })
       const read = async (): Promise<Workspace> => (await page.request.get(origin + '/api/workspace')).json()
-      await use({ root, repo, origin, read, errors })
+      await use({ root, repo, otherRepo, origin, read, errors })
       expect(errors).toEqual([])
     } finally {
       server.close()

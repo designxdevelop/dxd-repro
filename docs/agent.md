@@ -9,12 +9,20 @@
 ## Start Codex on this computer
 
 1. Install the [Codex CLI](https://developers.openai.com/codex/cli/) and sign in with `codex login`. Repro needs Git, FFmpeg and FFprobe. If Repro cannot find `codex` on its PATH, set `REPRO_CODEX_BIN` to the absolute executable path and restart the server.
-2. Open the Mac app or start the local workspace from the Repro checkout with Node.js 24.2 or newer, `npm ci` and `npm run dev`. The default URL is [127.0.0.1:4319](http://127.0.0.1:4319/). Use one server per data directory.
-3. Choose **Connect repo** and select a trusted Git working tree root. The web form accepts a full path or a path starting with `~/`. Leave **Allow local edits** off for read-only investigation, including uncommitted work. Turn it on only for a clean checkout where Codex may edit files.
+2. Open the Mac or Windows app, or start the local workspace from the Repro checkout with Node.js 24.2 or newer, `npm ci` and `npm run dev`. The default URL is [127.0.0.1:4319](http://127.0.0.1:4319/). Use one server per data directory.
+3. Choose **Connect repo** and select a trusted Git working tree root. The web form accepts a full path or a path starting with `~/`. Leave **Allow local edits** off for read-only investigation, including uncommitted work. Turn it on to let Codex edit the checkout. Turn off **Allow uncommitted changes** if you want to require a clean Git working tree.
 4. Check the project and set **On stop → Run Codex**. Record, stop and keep Repro running. The local worker takes one ready video at a time. No plugin, MCP key or separate listener is needed.
 5. Read the reply in Repro and review `git status` and `git diff` before marking the report resolved. A cancelled or failed run can leave partial changes. Inspect them before retrying.
 
 A completed local run stays private. Sending that recording to MCP later removes its private Codex result from Repro. The Git working tree keeps any edits.
+
+### Saved repositories
+
+Use **Add repository** once for each project, or **Add another folder** to save several together. A batch is read-only and starts with **Save draft**. If a folder is invalid or two names conflict, Repro leaves the whole batch unsaved so you can correct it. Switch workspaces to select a different checkout and restore its own delivery choice.
+
+To decide after recording, open a private draft and select **Send to repository**. Check the full checkout path and review or edit access, then choose **Run Codex**. Repro saves the title, notes and markers with the destination in one operation. Rerunning replaces the previous result in Repro and leaves earlier edits in Git. Sending a draft once leaves the destination workspace’s **On stop** choice unchanged.
+
+The repo path in the desktop window opens repository settings. Editing that path replaces the connection. Existing uploads stay tied to the original checkout ID and cannot run against the replacement. Choose **Run Codex** again and re-pair any phones that previously had automatic access to the old checkout. Disconnecting a folder keeps its recordings and local files.
 
 ### Video and narration
 

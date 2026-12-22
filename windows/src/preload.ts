@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { CaptureSource, DeliveryMode, DesktopBridgeState, DesktopSource, Marker, OfflineTake } from './types.ts'
+import type { CaptureSource, ConnectInput, DeliveryMode, DesktopBridgeState, DesktopSource, Marker, OfflineTake } from './types.ts'
 
 const api = {
   getState: (): Promise<DesktopBridgeState> => ipcRenderer.invoke('state:get'),
@@ -21,14 +21,8 @@ const api = {
   setSource: (source: CaptureSource): Promise<void> => ipcRenderer.invoke('prefs:source', source),
   setAudio: (patch: { microphone?: boolean; systemAudio?: boolean }): Promise<void> => ipcRenderer.invoke('prefs:audio', patch),
   setNotes: (notes: string): Promise<void> => ipcRenderer.invoke('prefs:notes', notes),
-  pickFolder: (): Promise<string | null> => ipcRenderer.invoke('repo:pick'),
-  connectRepo: (input: {
-    repo: string
-    project: string
-    apply: boolean
-    allowDirty: boolean
-    astra: boolean
-  }): Promise<void> => ipcRenderer.invoke('repo:connect', input),
+  pickFolders: (): Promise<string[]> => ipcRenderer.invoke('repo:pick'),
+  connect: (input: ConnectInput): Promise<boolean> => ipcRenderer.invoke('repo:connect', input),
   installAndroidTools: (): Promise<void> => ipcRenderer.invoke('android:install'),
   listSources: (previews: boolean): Promise<DesktopSource[]> => ipcRenderer.invoke('sources:list', previews),
   beginScreenTake: (input: { sourceId: string; ext: 'mp4' | 'webm' }): Promise<OfflineTake> =>
@@ -45,6 +39,7 @@ const api = {
   retryTake: (id: string): Promise<void> => ipcRenderer.invoke('outbox:retry', id),
   openRecordingsFolder: (): Promise<void> => ipcRenderer.invoke('outbox:reveal'),
   dismissScreenRequest: (): Promise<void> => ipcRenderer.invoke('capture:dismiss-request'),
+  openRepro: (): Promise<void> => ipcRenderer.invoke('workspace:open'),
   openWeb: (path: string, query?: Record<string, string>): Promise<void> => ipcRenderer.invoke('web:open', path, query),
   hide: (): Promise<void> => ipcRenderer.invoke('window:hide'),
   quit: (): Promise<void> => ipcRenderer.invoke('app:quit'),

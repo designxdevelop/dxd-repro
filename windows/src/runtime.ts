@@ -3,10 +3,13 @@ import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { delimiter, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import type { Repository, WorkspaceState } from './types.ts'
+import type { Cookies } from 'electron'
+import type { ConnectInput, Repository, WorkspaceState } from './types.ts'
 import { appDataRoot } from './prefs.ts'
 
 export class WorkspaceAuthError extends Error {}
+
+type WorkspaceCookies = () => Pick<Cookies, 'get' | 'set'>
 
 const ENV_ALLOWLIST = [
   'COMPUTERNAME', 'USERNAME', 'USERPROFILE', 'HOME', 'APPDATA', 'LOCALAPPDATA',
@@ -22,11 +25,14 @@ export class WorkspaceRuntime {
   readonly supportDir: string
   private child: ChildProcess | null = null
   private sessionCookie: string | null = null
+  private readonly cookies?: WorkspaceCookies
+  private saving = Promise.resolve()
 
-  constructor(options: { origin?: string; resourcesDir: string; supportDir?: string }) {
+  constructor(options: { origin?: string; resourcesDir: string; supportDir?: string; cookies?: WorkspaceCookies }) {
     this.origin = options.origin ?? 'http://127.0.0.1:4319'
     this.resourcesDir = resolve(options.resourcesDir)
     this.supportDir = resolve(options.supportDir ?? appDataRoot())
+    this.cookies = options.cookies
   }
 
   get managed(): boolean {
@@ -69,16 +75,9 @@ export class WorkspaceRuntime {
     return url.toString()
   }
 
-  private headers(extra: Record<string, string> = {}): Record<string, string> {
-    return {
-      ...extra,
-      ...(this.sessionCookie ? { Cookie: this.sessionCookie } : {}),
-    }
-  }
-
   async fetchWorkspace(): Promise<WorkspaceState> {
-    const response = await fetch(this.origin + '/api/workspace', {
-      headers: this.headers(),
+    await this.saving
+    const response = await this.request('/api/workspace', {
       signal: AbortSignal.timeout(4000),
     })
     if (!response.ok) throw new Error('Workspace returned HTTP ' + response.status)
@@ -88,7 +87,7 @@ export class WorkspaceRuntime {
   }
 
   async login(password: string): Promise<void> {
-    const response = await fetch(this.origin + '/api/login', {
+    const response = await this.request('/api/login', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-Repro': '1' },
       body: JSON.stringify({ password }),
@@ -98,8 +97,13 @@ export class WorkspaceRuntime {
       const body = await response.json().catch(() => ({})) as { error?: string }
       throw new Error(body.error || 'Could not unlock workspace.')
     }
-    const setCookie = response.headers.get('set-cookie')
-    if (setCookie) this.sessionCookie = setCookie.split(';')[0]
+    const value = response.headers.get('set-cookie')?.match(/^repro=([\w-]+);/)?.[1]
+    if (!value) return
+    if (this.cookies) {
+      await this.cookies().set({ url: this.origin, name: 'repro', value, httpOnly: true, path: '/', sameSite: 'strict' })
+    } else {
+      this.sessionCookie = 'repro=' + value
+    }
   }
 
   async connect(): Promise<WorkspaceState> {
@@ -154,53 +158,48 @@ export class WorkspaceRuntime {
     patch: { project?: string; delivery?: Record<string, string> },
     workspaceId: string,
   ): Promise<void> {
-    await fetch(this.origin + '/api/preferences', {
-      method: 'PATCH',
-      headers: this.headers({
-        'Content-Type': 'application/json',
-        'X-Repro': '1',
-        'X-Repro-Workspace': workspaceId,
-      }),
-      body: JSON.stringify(patch),
-      signal: AbortSignal.timeout(5000),
+    // A fast sequence of project changes must not land out of order.
+    const write = this.saving.then(async () => {
+      const response = await this.request('/api/preferences', {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json', 'X-Repro': '1' },
+        body: JSON.stringify(patch),
+        signal: AbortSignal.timeout(5000),
+      }, workspaceId)
+      if (!response.ok) throw new Error('Could not sync workspace preferences.')
     })
+    this.saving = write.catch(() => {})
+    await write
   }
 
-  async connectRepository(input: {
-    project: string
-    repo: string
-    apply: boolean
-    allowDirty: boolean
-    astra: boolean
-    workspaceId: string
-  }): Promise<Repository> {
-    const response = await fetch(this.origin + '/api/repositories', {
+  async connectRepositories(input: ConnectInput, workspaceId: string): Promise<Repository[]> {
+    const batch = 'workspaces' in input
+    const response = await this.request(batch ? '/api/repositories/batch' : '/api/repositories', {
       method: 'POST',
-      headers: this.headers({
-        'Content-Type': 'application/json',
-        'X-Repro': '1',
-        'X-Repro-Workspace': input.workspaceId,
-      }),
-      body: JSON.stringify({
-        project: input.project,
-        repo: input.repo,
-        apply: input.apply,
-        allowDirty: input.allowDirty,
-        astra: input.astra,
-      }),
-      signal: AbortSignal.timeout(10_000),
-    })
-    const payload = await response.json().catch(() => ({})) as Repository & { error?: string }
-    if (!response.ok) throw new Error(payload.error || 'Could not connect repository.')
-    return payload
+      headers: { 'Content-Type': 'application/json', 'X-Repro': '1' },
+      body: JSON.stringify(batch ? input.workspaces : input),
+      signal: AbortSignal.timeout(30_000),
+    }, workspaceId)
+    if (!response.ok) {
+      const body = await response.json().catch(() => ({})) as { error?: string }
+      throw new Error(body.error || 'Could not connect to Repro.')
+    }
+    const data = await response.json() as Repository | Repository[]
+    return Array.isArray(data) ? data : [data]
   }
 
   async request(path: string, init: RequestInit = {}, workspaceId?: string): Promise<Response> {
-    const headers = this.headers({
-      ...(init.headers as Record<string, string> | undefined),
-      ...(workspaceId ? { 'X-Repro-Workspace': workspaceId } : {}),
-    })
-    return fetch(this.origin + path, { ...init, headers })
+    // Keep sign-in and sign-out in sync without exposing credentials to either
+    // renderer. Only the private workspace partition owns this session cookie.
+    const headers = new Headers(init.headers)
+    if (this.cookies) {
+      const [cookie] = await this.cookies().get({ url: this.origin, name: 'repro' })
+      if (cookie?.httpOnly) headers.set('Cookie', 'repro=' + cookie.value)
+    } else if (this.sessionCookie) {
+      headers.set('Cookie', this.sessionCookie)
+    }
+    if (workspaceId) headers.set('X-Repro-Workspace', workspaceId)
+    return fetch(this.origin + path, { ...init, headers, redirect: 'error' })
   }
 
   async installAndroidTools(): Promise<void> {

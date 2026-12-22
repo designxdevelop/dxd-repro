@@ -75,7 +75,7 @@ await mkdir(dist, { recursive: true })
 await Promise.all([
   build({
     absWorkingDir: root,
-    entryPoints: ['src/main.ts', 'src/preload.ts'],
+    entryPoints: ['src/main.ts', 'src/preload.ts', 'src/workspace-preload.ts'],
     outdir: dist,
     bundle: true,
     platform: 'node',

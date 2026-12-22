@@ -14,7 +14,8 @@ export async function api<T>(
   const binary = body instanceof Blob
   const response = await fetch('/api/' + path, {
     method, signal: signal ?? AbortSignal.timeout(30_000), cache: 'no-store',
-    mode: 'same-origin', redirect: 'error',
+    // WebKit can send a null Origin for mutations under the document's no-referrer policy.
+    mode: 'same-origin', referrerPolicy: 'same-origin', redirect: 'error',
     headers: {
       'X-Repro': '1', ...(workspaceId ? { 'X-Repro-Workspace': workspaceId } : {}),
       ...(!body ? {} : { 'Content-Type': binary ? 'application/octet-stream' : 'application/json' }),
@@ -56,10 +57,12 @@ export function useWorkspace() {
     const timer = window.setInterval(check, busy ? 1300 : 8000)
     document.addEventListener('visibilitychange', check)
     window.addEventListener('online', check)
+    window.addEventListener('focus', check)
     return () => {
       clearInterval(timer)
       document.removeEventListener('visibilitychange', check)
       window.removeEventListener('online', check)
+      window.removeEventListener('focus', check)
     }
   }, [refresh, busy])
   return { workspace, refresh, error }

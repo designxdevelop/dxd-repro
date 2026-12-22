@@ -65,20 +65,19 @@ export class PrefsStore {
     return this.data.workspaces[workspaceId]?.project
   }
 
-  setProject(workspaceId: string, project: string) {
-    this.data.workspaces[workspaceId] ??= {}
-    this.data.workspaces[workspaceId].project = project
-    this.save()
-  }
-
   delivery(workspaceId: string, project: string): string | undefined {
     return this.data.workspaces[workspaceId]?.delivery?.[project]
   }
 
-  setDelivery(workspaceId: string, project: string, value: string) {
-    this.data.workspaces[workspaceId] ??= {}
-    this.data.workspaces[workspaceId].delivery ??= {}
-    this.data.workspaces[workspaceId].delivery[project] = value
+  setWorkspace(workspaceId: string, patch: DesktopPrefs['workspaces'][string]) {
+    const previous = this.data.workspaces[workspaceId] ?? {}
+    const next = {
+      ...previous,
+      ...(patch.project ? { project: patch.project } : {}),
+      ...(patch.delivery ? { delivery: { ...previous.delivery, ...patch.delivery } } : {}),
+    }
+    if (JSON.stringify(previous) === JSON.stringify(next)) return
+    this.data.workspaces[workspaceId] = next
     this.save()
   }
 }

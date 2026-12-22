@@ -3,7 +3,7 @@ import { execFile } from 'node:child_process'
 import { createHash, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { existsSync } from 'node:fs'
-import { mkdtemp, readFile, readdir, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, readdir, rm, symlink } from 'node:fs/promises'
 import { request as http } from 'node:http'
 import { request as https } from 'node:https'
 import { tmpdir } from 'node:os'
@@ -16,7 +16,7 @@ import { promisify } from 'node:util'
 import { createApp } from '../server/app.ts'
 import { h264EncodeArgs } from '../server/media.ts'
 import { Store } from '../server/store.ts'
-import { CHUNK_SIZE, MAX_BYTES, type Device, type Workspace } from '../shared/types.ts'
+import { CHUNK_SIZE, MAX_BYTES, type Device, type Repository, type Workspace } from '../shared/types.ts'
 import { assertPrivateMode, canonicalPath, winBaseEnv, writeNodeStub } from './helpers.ts'
 
 const exec = promisify(execFile)
@@ -40,6 +40,14 @@ async function video(long = false) {
     '-movflags', 'frag_keyframe+empty_moov', '-f', 'mp4', 'pipe:1',
   ], { encoding: 'buffer', timeout: 12_000, env: { PATH: process.env.PATH, ...winBaseEnv() } })
   return stdout
+}
+
+async function checkout(root: string, folder: string) {
+  const path = join(root, folder)
+  await exec('git', ['init', '--quiet', '--template=', path], {
+    env: { PATH: process.env.PATH, HOME: root, USERPROFILE: root, ...winBaseEnv(), GIT_CONFIG_NOSYSTEM: '1' },
+  })
+  return canonicalPath(path)
 }
 
 type Target = { origin: string; host?: string; ca?: string }
@@ -85,7 +93,13 @@ async function workspace(t: TestContext, hosted = false) {
   const root = await canonicalPath(await mkdtemp(join(tmpdir(), 'repro-phone-')))
   const original = process.env
   // Never bind a physical interface, use an existing user profile, or run a real agent.
-  const stub = writeNodeStub(root, 'fake-codex', "require('node:fs').readFileSync(0); console.log('Reviewed synthetic clip')")
+  const trace = join(root, 'agent-cwd')
+  const stub = writeNodeStub(root, 'fake-codex', [
+    "const fs = require('node:fs')",
+    'fs.readFileSync(0)',
+    'fs.writeFileSync(' + JSON.stringify(trace) + ', process.cwd())',
+    "console.log('Reviewed synthetic clip')",
+  ].join('\n'))
   process.env = {
     PATH: original.PATH, HOME: root, USERPROFILE: root, ...winBaseEnv(),
     NODE_TEST_CONTEXT: 'child-v8', REPRO_WHISPER_MODEL: 'off',
@@ -149,7 +163,9 @@ async function workspace(t: TestContext, hosted = false) {
   }
   const list = async () => (await send(owner(), '/api/workspace', 200, { headers })).data as Workspace
   const revoke = async (id: string) => send(owner(), '/api/devices/' + id, 204, { method: 'DELETE', headers })
-  return { owner, root, store, invite, pair, list, revoke, restart }
+  const api = async (path: string, data: object, expected: number, method = 'POST') =>
+    (await send(owner(), '/api/' + path, expected, { method, headers, body: JSON.stringify(data) })).data
+  return { owner, root, store, invite, pair, list, revoke, restart, api, trace }
 }
 
 const recordingPath = (id: string) => '/capture/recordings/' + id
@@ -197,6 +213,7 @@ test('opt-in loopback TLS pins a stable leaf, redacts credentials, resumes after
 
 test('hosted ingress accepts scoped retries exactly once, isolates duplicate UUIDs, and rejects unauthorized destinations', async t => {
   const w = await workspace(t, true)
+  await w.api('repositories/batch', [{ project: 'General', repo: w.root }], 403)
   await w.invite({ ...intent, destination: 'codex', repositoryId: randomUUID() }, 403)
   const phone = await w.pair()
   const second = await w.pair({ ...intent, destination: 'mcp' })
@@ -254,13 +271,97 @@ test('expired codes, invalid metadata, size violations and overlong videos canno
   assert.equal(w.store.require(receipt.id).sharedAt, null)
 })
 
+test('bulk connections validate every checkout, roll back project conflicts and persist only read-only bindings', async t => {
+  const w = await workspace(t)
+  const first = { project: 'Shop', repo: await checkout(w.root, 'shop web') }
+  const second = { project: 'API', repo: await checkout(w.root, 'api') }
+  const alias = join(w.root, 'alias')
+  await symlink(first.repo, alias, process.platform === 'win32' ? 'junction' : undefined)
+  const batch = (items: object[], status: number) => w.api('repositories/batch', items, status)
+  await batch([], 400)
+  await batch([first, { ...second, repo: join(w.root, 'missing') }], 400)
+  await batch([first, { ...second, repo: alias }], 400)
+  for (const extra of [{ apply: true }, { allowDirty: true }, { astra: true }]) {
+    await batch([first, { ...second, ...extra }], 400)
+  }
+  await batch([first, { ...second, project: ' shop ' }], 409)
+  assert.deepEqual(w.store.projects(), ['General'])
+  assert.deepEqual(w.store.repositories(), [])
+
+  const saved: Repository[] = await batch([{ ...first, repo: alias }, second], 201)
+  assert.notEqual(saved[0].id, saved[1].id)
+  assert.deepEqual(saved, [first, second].map((item, i) => ({ ...item, id: saved[i].id, apply: false })))
+  await batch([{ project: 'Other', repo: await checkout(w.root, 'other') }, second], 409)
+  await w.restart()
+  const state = await w.list()
+  assert.deepEqual(state.projects, ['General', 'Shop', 'API'])
+  assert.deepEqual(state.repositories, saved)
+})
+
+test('routing a phone draft commits its edits and chosen checkout together or leaves the draft untouched', async t => {
+  const w = await workspace(t)
+  const [first, second]: Repository[] = await w.api('repositories/batch', [
+    { project: 'General', repo: await checkout(w.root, 'first') },
+    { project: 'Shop', repo: await checkout(w.root, 'second') },
+  ], 201)
+  const { phone, token } = await w.pair()
+  const clip = upload(randomUUID(), await video(), token)
+  const { id } = (await send(phone, clip.path, 202, clip.options)).data
+  await until(() => w.store.require(id).status === 'draft')
+  const path = 'recordings/' + id
+  const original = w.store.require(id)
+  const latest = await w.api(path, { metadata: { ...meta, project: first.project, notes: 'Saved elsewhere' } }, 200, 'PATCH')
+  const metadata = {
+    project: second.project, title: 'Checkout', notes: 'Review the total',
+    markers: [{ atMs: original.durationMs + 1, text: 'Last frame' }, { atMs: 0, text: 'Start' }],
+  }
+  const edits = { metadata, expectedUpdatedAt: latest.updatedAt }
+  await w.api(path + '/agent', { repositoryId: second.id, edits: { ...edits, expectedUpdatedAt: original.updatedAt } }, 409)
+  await w.api(path + '/agent', { repositoryId: first.id, edits }, 409)
+  await w.api(path + '/agent', { repositoryId: second.id, edits, apply: true }, 400)
+  await w.api('repositories/' + first.id, { repo: await checkout(w.root, 'replacement') }, 200, 'PATCH')
+  await w.api(path + '/agent', { repositoryId: first.id }, 409)
+  assert.deepEqual(w.store.require(id), latest)
+  assert.equal(existsSync(w.trace), false)
+
+  await w.api(path + '/agent', { repositoryId: second.id, edits }, 202)
+  await until(() => w.store.require(id).run?.state === 'review')
+  const saved = w.store.require(id)
+  assert.equal(saved.run?.repositoryId, second.id)
+  assert.equal(saved.run?.apply, false)
+  assert.equal(saved.sharedAt, null)
+  assert.equal(saved.project, second.project)
+  assert.equal(saved.title, metadata.title)
+  assert.equal(saved.notes, metadata.notes)
+  assert.deepEqual(saved.markers, [metadata.markers[1], { atMs: original.durationMs - 1, text: 'Last frame' }])
+  assert.equal(await readFile(w.trace, 'utf8'), second.repo)
+})
+
+test('replacing a checkout invalidates its old ID and phone even when the project and permissions stay the same', async t => {
+  const w = await workspace(t)
+  const binding = w.store.linkRepo({ project: 'General', repo: await checkout(w.root, 'first'), apply: false })
+  const grant = { ...intent, destination: 'codex', repositoryId: binding.id }
+  const { phone, token } = await w.pair(grant)
+  const path = 'repositories/' + binding.id
+  const unchanged = await w.api(path, { model: 'custom' }, 200, 'PATCH')
+  assert.equal(unchanged.id, binding.id)
+  await send(phone, '/capture', 200, { token })
+  const replacement = await w.api(path, { repo: await checkout(w.root, 'second') }, 200, 'PATCH')
+  assert.notEqual(replacement.id, binding.id)
+  assert.equal(replacement.apply, false)
+  assert.deepEqual(w.store.repositories(), [replacement])
+  await w.api(path, { apply: true }, 404, 'PATCH')
+  await w.invite(grant, 409)
+  await send(phone, '/capture', 409, { token })
+  const blocked = upload(randomUUID(), Buffer.from('blocked'), token)
+  await send(phone, blocked.path, 409, blocked.options)
+  assert.deepEqual(w.store.list(), [])
+  await w.pair({ ...grant, repositoryId: replacement.id })
+})
+
 test('Codex delivery pins its original repository and access mode, with a temporary stand-in agent', async t => {
   const w = await workspace(t)
-  const repo = join(w.root, 'checkout')
-  await exec('git', ['init', '--quiet', repo], {
-    env: { PATH: process.env.PATH, HOME: w.root, USERPROFILE: w.root, ...winBaseEnv(), GIT_CONFIG_NOSYSTEM: '1' },
-  })
-  const binding = w.store.linkRepo({ project: 'General', repo: await canonicalPath(repo), apply: false })
+  const binding = w.store.linkRepo({ project: 'General', repo: await checkout(w.root, 'checkout'), apply: false })
   const { phone, token, route } = await w.pair({ ...intent, destination: 'codex', repositoryId: binding.id })
   assert.deepEqual(route, { ...draft, destination: 'codex' })
   const item = upload(randomUUID(), await video(), token)
