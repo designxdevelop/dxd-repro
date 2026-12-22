@@ -9,9 +9,12 @@ final class LibraryModel {
     private(set) var saved = SavedConnections()
     var connection: Connection? { saved.selected }
     private(set) var automatic = false
+    private(set) var countdownEnabled = false
+    private(set) var countdownClip: UUID?
+    private(set) var secondsLeft = 5
     private var loadedConnections = false
     var canChangeDestination: Bool {
-        uploadID == nil && !pairing && live == nil && !openingPicker && !finishing
+        countdownClip == nil && uploadID == nil && !pairing && live == nil && !openingPicker && !finishing
     }
     var live: LiveStatus?
     var openingPicker = false
@@ -55,7 +58,7 @@ final class LibraryModel {
 
     func sceneChanged(_ phase: ScenePhase) async {
         active = phase == .active
-        guard active else { return }
+        guard active else { countdownClip = nil; return }
         if !loadedConnections { loadConnections() }
         refresh()
         if #unavailable(iOS 27) {
@@ -124,6 +127,7 @@ final class LibraryModel {
             problem = "The link is invalid. Scan a new pairing code from Repro."
             return
         }
+        countdownClip = nil
         showingPairing = true
     }
 
@@ -131,6 +135,7 @@ final class LibraryModel {
         do {
             saved = try CredentialStore.read()
             automatic = connection.map { library?.consent?.connection == $0.id } ?? false
+            countdownEnabled = automatic && library?.consent?.countdown == true
             loadedConnections = true
         } catch {
             report(error, fallback: "Couldn’t open saved workspaces. Your recordings are still available.")
@@ -144,6 +149,7 @@ final class LibraryModel {
         if next.selectedID != saved.selectedID {
             try library.setConsent(nil)
             automatic = false
+            countdownEnabled = false
         }
         try CredentialStore.save(next)
         saved = next
@@ -187,7 +193,7 @@ final class LibraryModel {
         else { report(error, fallback: fallback) }
     }
 
-    func setAutomatic(to id: UUID?) {
+    func setAutomatic(to id: UUID?, countdown: Bool = false) {
         // Opting out can always stop the remaining queue. The current transfer
         // retains the credential and recording ID it started with.
         guard id == nil || canChangeDestination, let library else { return }
@@ -198,18 +204,68 @@ final class LibraryModel {
                 next.select(id)
                 try saveConnections(next)
             }
-            try library.setConsent(id.map { SendConsent(generation: UUID(), connection: $0) })
+            try library.setConsent(id.map { SendConsent(generation: UUID(), connection: $0, countdown: countdown) })
+            countdownClip = nil
             automatic = id != nil
+            countdownEnabled = automatic && countdown
             pairingError = nil
         } catch { connectionError(error, fallback: "Couldn’t update the send preference.") }
     }
 
+    private func hold(_ clip: Clip, in library: Library) throws {
+        let held = clip.heldForReview()
+        try library.save(held)
+        if let index = clips.firstIndex(where: { $0.id == held.id }) { clips[index] = held }
+    }
+
+    func navigationChanged() {
+        guard let id = path.last else { checkQueue(); return }
+        guard let library, let clip = clips.first(where: { $0.id == id }),
+              clip.needsReview == true || (countdownEnabled && clip.pendingGeneration != nil) else { return }
+        do { try hold(clip, in: library) }
+        catch { report(error, fallback: "Couldn’t save the recording for review.") }
+    }
+
     private func checkQueue() {
-        guard active, automatic, !showingPairing, !pairing, uploadID == nil, let connection,
-              let consent = library?.consent, let clip = clips.last(where: {
-                  $0.shouldSend(using: consent, connection: connection.id)
-              }) else { return }
-        send(clip, to: connection.id)
+        guard active, !showingPairing, !pairing, uploadID == nil, countdownClip == nil,
+              let library, !importing, problem == nil else { return }
+        do {
+            if path.isEmpty, let review = clips.first(where: { $0.needsReview == true }) {
+                try hold(review, in: library)
+                path = [review.id]
+                return
+            }
+            guard automatic, let connection, let consent = library.consent,
+                  let clip = clips.last(where: { $0.shouldSend(using: consent, connection: connection.id) }) else { return }
+            if consent.countdown == true {
+                guard path.isEmpty, live == nil, !openingPicker, !finishing else { return }
+                try hold(clip, in: library)
+                secondsLeft = 5
+                countdownClip = clip.id
+            } else {
+                send(clip, to: connection.id)
+            }
+        } catch { report(error, fallback: "Couldn’t prepare the local recording for review.") }
+    }
+
+    func runCountdown(_ id: UUID) async {
+        while secondsLeft > 0 {
+            do { try await Task.sleep(for: .seconds(1)) } catch { return }
+            guard countdownClip == id, active, !Task.isCancelled else { return }
+            secondsLeft -= 1
+        }
+        finishCountdown(id, sendNow: true)
+    }
+
+    func finishCountdown(_ id: UUID, sendNow: Bool = false, review: Bool = false) {
+        guard countdownClip == id else { return }
+        countdownClip = nil
+        if review { path = [id] }
+        if sendNow, active, automatic, countdownEnabled, !showingPairing, problem == nil,
+           let connection, let consent = library?.consent, consent.connection == connection.id,
+           consent.countdown == true, let clip = clips.first(where: { $0.id == id }) {
+            send(clip, to: connection.id)
+        }
     }
 
     func send(_ clip: Clip, to id: UUID, confirmedReroute: Bool = false) {

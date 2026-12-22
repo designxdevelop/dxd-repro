@@ -258,7 +258,10 @@ export function createMcpServer(backend: McpBackend): McpServer {
       id, includeFrames: z.boolean().default(true), transcriptOffset: z.int().nonnegative().default(0),
     }),
     outputSchema: summarySchema.extend({
-      notes: z.string(), markers: z.array(timedText), reply: z.string().nullable(),
+      notes: z.string(), markers: z.array(timedText.extend({
+        x: z.number().min(0).max(1).optional().describe('Fraction from left edge of video'),
+        y: z.number().min(0).max(1).optional().describe('Fraction from top edge of video'),
+      })), reply: z.string().nullable(),
       source: z.enum(['screen', 'upload']), width: z.int(), height: z.int(), createdAt: z.string(),
       transcript: z.array(timedText), transcriptTruncated: z.boolean(), nextTranscriptOffset: z.int().nullable(),
       frameTimesMs: z.array(atMs), skippedFrameTimesMs: z.array(atMs), videoUrl: z.string(), videoAccess: z.string(),

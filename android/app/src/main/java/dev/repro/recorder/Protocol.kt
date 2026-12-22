@@ -111,8 +111,10 @@ internal class Connection(
     val id: String = UUID.randomUUID().toString(),
     val consent: String? = null,
     val pairingNumber: Int = 1,
+    val countdown: Boolean = false,
 ) {
     init {
+        require(!countdown || consent != null)
         require(token.matches(Regex("rc_[a-zA-Z0-9_-]{43}")))
         require(validId(id) && (consent == null || validId(consent)) && pairingNumber > 0)
     }
@@ -120,16 +122,20 @@ internal class Connection(
     val auto get() = consent != null
     val displayName get() = if (pairingNumber == 1) target.project else "${target.project} ($pairingNumber)"
 
-    fun automatic(enabled: Boolean) = Connection(endpoint, token, target, id,
-        if (enabled) UUID.randomUUID().toString() else null, pairingNumber)
+    fun automatic(enabled: Boolean, countdown: Boolean = false) = Connection(endpoint, token, target, id,
+        if (enabled) UUID.randomUUID().toString() else null, pairingNumber, countdown)
 
     // The foreground service can verify which pairing the user saw, without passing a bearer token in an Intent.
     fun binding(): ByteArray = MessageDigest.getInstance("SHA-256").digest("$id:$token".toByteArray(Charsets.UTF_8))
     fun matches(binding: ByteArray?) = binding != null && MessageDigest.isEqual(binding, this.binding())
 }
 
-internal data class Marker(val atMs: Int, val text: String) {
-    fun json(): JSONObject = JSONObject().put("atMs", atMs).put("text", text)
+internal data class Marker(val atMs: Int, val text: String, val x: Double? = null, val y: Double? = null) {
+    init {
+        require((x == null && y == null) || (x != null && y != null && x in 0.0..1.0 && y in 0.0..1.0))
+    }
+
+    fun json(): JSONObject = JSONObject().put("atMs", atMs).put("text", text).put("x", x).put("y", y)
 }
 
 internal data class Clip(
@@ -177,7 +183,9 @@ internal data class Clip(
             return Clip(data.getString("id"), data.getLong("created"), data.getInt("duration"), data.getString("title"),
                 data.getString("notes"), List(marks.length()) {
                     val mark = marks.getJSONObject(it)
-                    Marker(mark.getInt("atMs"), mark.getString("text"))
+                    Marker(mark.getInt("atMs"), mark.getString("text"),
+                        if (mark.has("x")) mark.getDouble("x") else null,
+                        if (mark.has("y")) mark.getDouble("y") else null)
                 }, data.opt("sentTo") as? String, data.opt("attemptedConnection") as String?)
         }
     }

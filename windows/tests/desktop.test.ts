@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { findAndroidTools, parseAdbDevices } from '../src/android.ts'
 import { Outbox } from '../src/outbox.ts'
+import { ReviewTimer, validMarkers } from '../src/review.ts'
 import { PrefsStore } from '../src/prefs.ts'
 import { WorkspaceRuntime } from '../src/runtime.ts'
 
@@ -14,6 +15,11 @@ test('PrefsStore persists source, audio and per-workspace delivery selections', 
   const dir = mkdtempSync(join(tmpdir(), 'repro-win-prefs-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const prefs = new PrefsStore(dir)
+  assert.equal(prefs.get().sendMode, 'countdown')
+  for (const mode of ['review', 'immediate', 'countdown'] as const) {
+    prefs.setSendMode(mode)
+    assert.equal(new PrefsStore(dir).get().sendMode, mode)
+  }
   assert.equal(prefs.get().source, 'display')
   assert.equal(prefs.get().microphone, true)
   prefs.setAudioAndSource({ source: 'android', microphone: false, systemAudio: true })
@@ -46,7 +52,10 @@ test('Outbox streams takes, filters retryable items by workspace, and uploads cl
   })
   await outbox.writeChunk(take.id, Buffer.from('0123456789abcdef'))
   await outbox.finishStream(take.id)
-  const saved = outbox.finalizeTake(take, [{ atMs: 500, text: 'Click' }], 2500)
+  const original = outbox.finalizeTake(take, [{ atMs: 500, text: 'Click' }], 2500)
+  const markers = [...original.markers, { atMs: 750, text: 'Here', x: 0, y: 0.65 }]
+  const saved = outbox.finalizeTake(original, markers, original.durationMs)
+  assert.deepEqual(outbox.pending()[0].markers, markers)
   assert.equal(outbox.pending().length, 1)
 
   assert.equal(outbox.retryable(null).length, 0)
@@ -97,6 +106,7 @@ test('Outbox streams takes, filters retryable items by workspace, and uploads cl
   const steps: number[] = []
   await outbox.upload(saved, runtime, p => steps.push(p))
   assert.equal(Buffer.concat(receivedChunks).toString(), '0123456789abcdef')
+  assert.deepEqual(completedBody?.markers, markers)
   assert.equal(completedBody?.project, 'Storefront')
   assert.equal(completedBody?.repositoryId, 'repo-1')
   assert.equal(completedBody?.share, false)
@@ -127,4 +137,33 @@ test('parseAdbDevices, findAndroidTools and searchPath behave deterministically'
   const pathStr = WorkspaceRuntime.searchPath(join(dir, 'helpers'), dir, `${join(dir, 'helpers')}`)
   assert.ok(pathStr.includes(join(dir, 'helpers')))
   assert.ok(pathStr.includes(tools))
+})
+
+test('review countdown sends once at five seconds and stops on early action', t => {
+  t.mock.timers.enable({ apis: ['setInterval'] })
+  const timer = new ReviewTimer()
+  const ticks: number[] = []
+  let sent = 0
+  const start = () => timer.start(seconds => ticks.push(seconds), () => sent++)
+  start()
+  t.mock.timers.tick(4999)
+  assert.deepEqual(ticks, [5, 4, 3, 2, 1])
+  assert.equal(sent, 0)
+  timer.stop()
+  t.mock.timers.tick(6000)
+  assert.equal(sent, 0)
+  start()
+  t.mock.timers.tick(5000)
+  assert.equal(sent, 1)
+  t.mock.timers.tick(5000)
+  assert.equal(sent, 1)
+})
+
+test('review accepts time-only marks and normalized pin pairs including edges', () => {
+  const mark = { atMs: 0, text: '' }
+  assert.ok(validMarkers([mark, { ...mark, x: 0, y: 1 }]))
+  for (const point of [{ x: 1 }, { y: 0 }, { x: -0.1, y: 0 }, { x: 1, y: 1.01 }, { x: NaN, y: 0 }]) {
+    assert.equal(validMarkers([{ ...mark, ...point }]), false)
+  }
+  assert.equal(validMarkers(Array(101).fill(mark)), false)
 })

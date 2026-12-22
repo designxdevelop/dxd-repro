@@ -1,3 +1,4 @@
+import { pinLabel } from '../shared/types.ts'
 import express, { type ErrorRequestHandler, type Express, type Response } from 'express'
 import { execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
@@ -319,7 +320,7 @@ function openWorkspace(config: Config, release: () => void) {
     if (item.markers.length) {
       lines.push('', '## Markers')
       for (const marker of item.markers) {
-        lines.push(`- [${formatMs(marker.atMs)}] ${marker.text || 'Marked moment'}`)
+        lines.push(`- [${formatMs(marker.atMs)}] ${marker.text || 'Marked moment'}${pinLabel(marker)}`)
       }
     }
     if (item.transcript.length) {

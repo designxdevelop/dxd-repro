@@ -36,9 +36,9 @@ internal class SavedConnections private constructor(val entries: List<Connection
         return SavedConnections(remaining, if (selectedId == id) remaining.lastOrNull()?.id else selectedId)
     }
 
-    fun automatic(id: String, enabled: Boolean): SavedConnections {
+    fun automatic(id: String, enabled: Boolean, countdown: Boolean = false): SavedConnections {
         require(id == selectedId)
-        return SavedConnections(entries.map { if (it.id == id) it.automatic(enabled) else it }, selectedId)
+        return SavedConnections(entries.map { if (it.id == id) it.automatic(enabled, countdown) else it }, selectedId)
     }
 
     fun automaticDestination(binding: ByteArray?, consent: String?): Connection? =
@@ -53,7 +53,7 @@ internal class SavedConnections private constructor(val entries: List<Connection
     // This payload is only persisted inside the Keystore-backed envelope.
     fun payload(): JSONObject = JSONObject().put("entries", JSONArray(entries.map {
         it.target.toJson().put("id", it.id).put("origin", it.endpoint.origin).put("pin", it.endpoint.pin)
-            .put("token", it.token).put("consent", it.consent).put("pairingNumber", it.pairingNumber)
+            .put("token", it.token).put("consent", it.consent).put("pairingNumber", it.pairingNumber).put("countdown", it.countdown)
     })).put("selectedId", selectedId)
 
     companion object {
@@ -69,7 +69,7 @@ internal class SavedConnections private constructor(val entries: List<Connection
             return SavedConnections(List(items.length()) { index ->
                 val item = items.getJSONObject(index)
                 Connection(endpoint(item), item.get("token") as String, Target.read(item), item.get("id") as String,
-                    item.opt("consent") as String?, item.get("pairingNumber") as Int)
+                    item.opt("consent") as String?, item.get("pairingNumber") as Int, item.opt("countdown") as Boolean? ?: false)
             }, json.opt("selectedId") as String?)
         }
     }

@@ -24,7 +24,9 @@ export const metadataSchema = z.strictObject({
   markers: z.array(z.strictObject({
     atMs: z.int().min(0).max(MAX_DURATION_MS),
     text: z.string().trim().max(500),
-  })).max(MAX_MARKERS),
+    x: z.number().min(0).max(1).optional(),
+    y: z.number().min(0).max(1).optional(),
+  }).refine(m => (m.x === undefined) === (m.y === undefined), 'A pin requires both coordinates.')).max(MAX_MARKERS),
 })
 
 export function now() {

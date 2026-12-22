@@ -241,6 +241,7 @@ private func pairing(_ project: String, _ token: String, _ action: Destination =
     #expect(try library.list().isEmpty)
     var clip = try library.publish(take, seconds: 12)
     #expect(clip.durationMs == 12000)
+    #expect(clip.needsReview == true)
     #expect(clip.pendingGeneration == nil)
     clip.info.notes = "Note"
     try library.save(clip)
@@ -300,4 +301,40 @@ private func pairing(_ project: String, _ token: String, _ action: Destination =
     #expect(library.broadcast == nil)
     library.setBroadcast(nil)
     #expect(library.broadcast == nil)
+}
+
+@Test func pinMetadataPreservesCoordinatesAndRejectsInvalidPairs() throws {
+    let old = try JSONDecoder().decode(Marker.self, from: Data(#"{"atMs":5,"text":"Tap"}"#.utf8))
+    #expect(old.validPin && old.x == nil && old.y == nil)
+    let pin = Marker(atMs: 400, text: "", x: 0.25, y: 1)
+    let info = ClipInfo(title: "Tap here", markers: [old, pin])
+    let encoded = try info.header(durationMs: 500)
+    let data = try #require(Data(base64Encoded: encoded))
+    #expect(try JSONDecoder().decode(ClipInfo.self, from: data) == info)
+    for bad in [Marker(atMs: 10, text: "", x: 0), Marker(atMs: 10, text: "", x: -0.1, y: 0),
+                Marker(atMs: 10, text: "", x: 0, y: 1.01)] {
+        #expect(throws: ReproError.self) { try ClipInfo(title: "Invalid", markers: [bad]).header(durationMs: 500) }
+    }
+}
+
+@Test func countdownOptInIsDurableAndLocalReviewCannotRequeue() throws {
+    let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let library = try Library(root: dir)
+    let consent = SendConsent(generation: UUID(), connection: UUID(), countdown: true)
+    try library.setConsent(consent)
+    #expect(try Library(root: dir).consent == consent)
+    let take = try library.begin()
+    try Data([1]).write(to: take.video)
+    var clip = try library.publish(take, seconds: 3)
+    #expect(clip.shouldSend(using: consent, connection: consent.connection))
+    #expect(clip.needsReview != true)
+    clip = clip.heldForReview()
+    try library.save(clip)
+    let restored = try #require(library.list().first)
+    #expect(!restored.shouldSend(using: consent, connection: consent.connection))
+    let imported = try library.begin(imported: true)
+    try Data([1]).write(to: imported.video)
+    let manual = try library.publish(imported, seconds: 3)
+    #expect(manual.needsReview != true && manual.pendingGeneration == nil)
 }

@@ -1,6 +1,6 @@
 import { startAndroidCapture, startScreenCapture, type ActiveCapture } from './capture.ts'
 import type { ReproDesktopApi } from './preload.ts'
-import type { CaptureSource, DeliveryMode, DesktopBridgeState } from './types.ts'
+import type { CaptureSource, DeliveryMode, DesktopBridgeState, SendMode } from './types.ts'
 import { savedDelivery, suggestWorkspaces } from './workspace.ts'
 import { DEFAULT_PROJECT } from '../../shared/types.ts'
 
@@ -95,8 +95,8 @@ function renderConnectSheet() {
   el('connect-astra-wrap').hidden = batch || !hasAstra
   el('connect-astra-link').hidden = batch || hasAstra
   el('connect-destination').textContent = batch
-    ? 'Each repository gets its own read-only workspace. On stop, Repro saves a draft.'
-    : 'On stop, Repro starts Codex in this folder. Recording content and code may go to your model provider.'
+    ? 'Each repository gets its own read-only workspace. On upload, Repro saves a draft.'
+    : 'On upload, Repro starts Codex in this folder. Recording content and code may go to your model provider.'
   const btn = el<HTMLButtonElement>('connect-submit')
   btn.textContent = batch ? 'Add ' + connectFields.length + ' workspaces' : apply ? 'Connect & allow edits' : 'Connect for review'
   const names = connectFields.map(field => field.input.value.trim().toLowerCase())
@@ -147,10 +147,12 @@ function render(s: DesktopBridgeState) {
     selecting: s.source === 'android' ? 'Connecting device' : 'Choose screen or window',
     recording: 'Recording',
     finishing: 'Finishing recording',
+    review: 'Review recording',
     sending: `Saving · ${Math.round(s.progress * 100)}%`,
   }
   el('status-label').textContent = statusMap[s.phase]
 
+  renderReview(s)
   el('idle-panel').hidden = s.phase !== 'idle'
   el('live-panel').hidden = s.phase !== 'recording'
   el('progress-panel').hidden = s.phase !== 'finishing' && s.phase !== 'sending' && s.phase !== 'selecting'
@@ -190,6 +192,7 @@ function render(s: DesktopBridgeState) {
       sourceHint.hidden = true
     }
 
+    el<HTMLSelectElement>('send-mode').value = s.sendMode
     const delSel = el<HTMLSelectElement>('delivery-select')
     delSel.value = s.delivery
     delSel.disabled = offline || s.loading
@@ -250,6 +253,7 @@ function render(s: DesktopBridgeState) {
         (!item.repositoryId || savedDelivery(ws, item.project, item.repositoryId) === 'codex')) : undefined
       const retryBtn = el<HTMLButtonElement>('outbox-retry-btn')
       retryBtn.hidden = !retryable
+      retryBtn.textContent = s.sendMode === 'immediate' ? 'Retry upload' : 'Review saved recording'
       if (retryable) {
         retryBtn.onclick = () => { void desktop.retryTake(retryable.id) }
       }
@@ -430,6 +434,150 @@ function markMoment() {
 }
 
 // Wire DOM events
+const video = el<HTMLVideoElement>('review-video')
+const scrub = el<HTMLInputElement>('scrub')
+const label = el<HTMLInputElement>('review-label')
+const play = el<HTMLButtonElement>('play')
+const markTime = el<HTMLButtonElement>('add-time')
+const send = el<HTMLButtonElement>('review-send')
+
+function updatePosition() {
+  const ms = Math.round(video.currentTime * 1000)
+  scrub.value = String(ms)
+  el('position').textContent = formatTime(Math.floor(ms / 1000))
+  for (const pin of el('review-pins').children) {
+    const element = pin as HTMLElement
+    element.hidden = Math.abs(Number(element.dataset.time) - ms) > 750
+  }
+}
+
+function seek(ms: number) {
+  video.pause()
+  video.currentTime = ms / 1000
+  updatePosition()
+}
+
+function updateDuration() {
+  // MediaRecorder may produce a stream without a duration in its header.
+  const ms = Number.isFinite(video.duration) && video.duration > 0
+    ? Math.round(video.duration * 1000) : current?.review?.take.durationMs
+  scrub.max = String(ms ?? 0)
+}
+
+video.onresize = () => {
+  if (!video.videoHeight) return
+  // Size the overlay to the actual picture, including portrait Android takes.
+  el('review-frame').style.width = Math.min(328, 220 * video.videoWidth / video.videoHeight) + 'px'
+  scheduleResize()
+}
+video.ondurationchange = updateDuration
+video.ontimeupdate = updatePosition
+video.onplay = () => { play.textContent = 'Pause' }
+video.onpause = () => { play.textContent = 'Play' }
+video.onerror = () => {
+  el('video-error').hidden = false
+  scheduleResize()
+}
+play.onclick = () => {
+  if (video.paused) void video.play().catch(() => { el('video-error').hidden = false; scheduleResize() })
+  else video.pause()
+}
+scrub.oninput = () => seek(scrub.valueAsNumber)
+
+function addMarker(point?: { x: number; y: number }) {
+  const take = current?.review?.take
+  if (!take || take.markers.length >= 100 || !video.videoWidth) return
+  video.pause()
+  const marker = { atMs: Math.round(video.currentTime * 1000), text: label.value.trim(), ...point }
+  const markers = [...take.markers, marker].sort((a, b) => a.atMs - b.atMs)
+  void desktop.editMarkers(take.id, markers)
+  label.value = ''
+}
+
+video.onclick = event => {
+  const rect = video.getBoundingClientRect()
+  const unit = (n: number) => Math.min(1, Math.max(0, n))
+  addMarker({ x: unit((event.clientX - rect.left) / rect.width), y: unit((event.clientY - rect.top) / rect.height) })
+}
+markTime.onclick = () => addMarker()
+label.onkeydown = event => { if (event.key === 'Enter') addMarker() }
+
+function renderReview(s: DesktopBridgeState) {
+  const review = s.review
+  el('meter').hidden = !!review
+  el('review-panel').hidden = !review
+  if (!review) {
+    if (video.hasAttribute('src')) {
+      video.removeAttribute('src')
+      video.load()
+    }
+    return
+  }
+  const { seconds, take, url } = review
+  const countdown = seconds !== null
+  const destination = take.delivery === 'codex' ? 'Run Codex' : take.delivery === 'mcp' ? 'Send to MCP' : 'Save draft'
+  el('review-title').textContent = (countdown ? `Sending in ${seconds}s` : 'Review') + ' · ' + destination + ' · ' + take.project
+  el('review-editor').hidden = countdown
+  el('review-open').hidden = !countdown
+  send.hidden = !s.workspace?.media
+  el('review-help').hidden = send.hidden
+  el('review-cancel').textContent = send.hidden ? 'Keep on PC' : 'Cancel'
+  if (countdown) return
+
+  if (video.src !== url) {
+    label.value = ''
+    el('video-error').hidden = true
+    video.src = url
+    updateDuration()
+  }
+  el('review-error').hidden = !s.error
+  el('review-error').textContent = s.error
+  markTime.disabled = take.markers.length >= 100
+  el('pin-hint').textContent = markTime.disabled ? 'Remove a marker to add another.' : 'Click the video to pin a spot at this time.'
+  const list = el('review-list')
+  const pins = el('review-pins')
+  list.replaceChildren()
+  pins.replaceChildren()
+  take.markers.forEach((marker, i) => {
+    const { x, y, atMs, text } = marker
+    if (x !== undefined && y !== undefined) {
+      const pin = document.createElement('span')
+      pin.textContent = String(i + 1)
+      pin.dataset.time = String(atMs)
+      pin.style.left = x * 100 + '%'
+      pin.style.top = y * 100 + '%'
+      pins.append(pin)
+    }
+    const row = document.createElement('div')
+    row.className = 'live-meta'
+    const jump = document.createElement('button')
+    jump.className = 'link-btn'
+    jump.textContent = `${i + 1} · ${formatTime(Math.floor(atMs / 1000))} ${text}`
+    jump.title = jump.textContent
+    jump.onclick = () => seek(atMs)
+    const remove = document.createElement('button')
+    remove.className = 'link-btn small'
+    remove.textContent = 'Remove'
+    remove.setAttribute('aria-label', 'Remove marker ' + (i + 1))
+    remove.onclick = () => void desktop.editMarkers(take.id, take.markers.filter((_, index) => index !== i))
+    row.append(jump, remove)
+    list.append(row)
+  })
+  updatePosition()
+}
+
+el('send-mode').onchange = event => {
+  void desktop.setSendMode((event.target as HTMLSelectElement).value as SendMode)
+}
+function reviewAction(action: 'send' | 'cancel' | 'review') {
+  if (!current?.review) return
+  video.pause()
+  void desktop.reviewAction(current.review.take.id, action)
+}
+el('review-open').onclick = () => reviewAction('review')
+el('review-cancel').onclick = () => reviewAction('cancel')
+send.onclick = () => reviewAction('send')
+
 el('project-select').addEventListener('change', event => {
   const select = event.target as HTMLSelectElement
   if (!select.value) {

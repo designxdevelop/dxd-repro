@@ -1,7 +1,11 @@
 export type CaptureSource = 'display' | 'android'
 export type DeliveryMode = 'draft' | 'mcp' | 'codex'
 
+export type SendMode = 'immediate' | 'countdown' | 'review'
+
 export interface Marker {
+  x?: number
+  y?: number
   atMs: number
   text: string
 }
@@ -80,7 +84,9 @@ export interface DesktopBridgeState {
   workspaceError: string | null
   signInRequired: boolean
   loading: boolean
-  phase: 'idle' | 'selecting' | 'recording' | 'finishing' | 'sending'
+  phase: 'idle' | 'selecting' | 'recording' | 'finishing' | 'sending' | 'review'
+  sendMode: SendMode
+  review: { take: OfflineTake; url: string; seconds: number | null } | null
   progress: number
   project: string
   delivery: DeliveryMode

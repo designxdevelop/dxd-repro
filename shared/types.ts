@@ -1,4 +1,10 @@
 export type FeedbackStatus = 'queued' | 'in_progress' | 'resolved'
+// Coordinates are fractions of the displayed video, excluding letterboxing.
+export type Marker = TimedText & { x?: number; y?: number }
+export function pinLabel(marker: Marker) {
+  return marker.x == null || marker.y == null ? '' :
+    ` (pin: ${(marker.x * 100).toFixed(1)}% from left, ${(marker.y * 100).toFixed(1)}% from top)`
+}
 export type TimedText = { atMs: number; text: string }
 export type State = FeedbackStatus | 'draft' | 'processing' | 'failed'
 export type TranscriptState = 'pending' | 'ready' | 'unavailable' | 'failed' | 'silent'
@@ -30,7 +36,7 @@ export interface Recording {
   title: string
   project: string
   notes: string
-  markers: TimedText[]
+  markers: Marker[]
   source: 'screen' | 'upload'
   durationMs: number
   hasAudio: boolean

@@ -122,7 +122,7 @@ internal class Library(context: Context) {
     fun edit(clip: Clip) = synchronized(prefs) {
         val current = get(clip.id) ?: return@synchronized
         // A stale detail view must never clear a receipt or an in-flight attempt.
-        val edited = current.copy(title = clip.title, notes = clip.notes)
+        val edited = current.copy(title = clip.title, notes = clip.notes, markers = clip.markers)
         prefs.edit().putString(clip.id, edited.json()).apply()
     }
 
@@ -133,7 +133,7 @@ internal class Library(context: Context) {
             if (current.reroutingTo(connection) && current.attemptedConnection != confirmedPrevious) {
                 throw CaptureFailure("Check the previous upload before sending to another workspace.")
             }
-            throw CaptureFailure("Shorten the title or notes before sending.")
+            throw CaptureFailure("Shorten the title, notes or markers before sending.")
         }
         // Commit before any network request, including when auto-send started the transfer.
         if (!prefs.edit().putString(pending.id, pending.json()).commit()) {

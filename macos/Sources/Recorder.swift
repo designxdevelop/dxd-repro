@@ -4,7 +4,17 @@ import Observation
 
 @MainActor @Observable
 final class Recorder {
-    enum Phase: Equatable { case idle, selecting, recording, finishing, sending }
+    enum Phase: Equatable { case idle, selecting, recording, finishing, countdown, reviewing, sending }
+    enum AfterRecording: String, CaseIterable {
+        case countdown = "5-second countdown"
+        case review = "Always review"
+        case immediate = "Send immediately"
+    }
+    var afterRecording: AfterRecording {
+        didSet { defaults.set(afterRecording.rawValue, forKey: "afterRecording") }
+    }
+    private(set) var remaining = 0
+    @ObservationIgnored private var timer: Task<Void, Never>?
     let runtime: WorkspaceRuntime
     let outbox: Outbox
     private let defaults: UserDefaults
@@ -61,6 +71,7 @@ final class Recorder {
         self.runtime = runtime
         self.outbox = outbox
         self.defaults = defaults
+        afterRecording = AfterRecording(rawValue: defaults.string(forKey: "afterRecording") ?? "") ?? .countdown
         self.preferredSource = Source(rawValue: defaults.string(forKey: "source") ?? "") ?? .display
         self.microphone = defaults.object(forKey: "microphone") as? Bool ?? true
         self.computerAudio = defaults.bool(forKey: "systemAudio")
@@ -113,6 +124,8 @@ final class Recorder {
         case .selecting: return source.isUSB ? "Connecting device" : "Choose what to record"
         case .recording: return "Recording"
         case .finishing: return discarded ? "Discarding" : "Finishing recording"
+        case .countdown: return "Sending in \(remaining)s"
+        case .reviewing: return "Review recording"
         case .sending: return "Saving · \(Int(progress * 100))%"
         }
     }
@@ -453,7 +466,24 @@ final class Recorder {
                 openPanel()
                 return
             }
-            send(take)
+            switch afterRecording {
+            case .immediate: send(take)
+            case .review: review(take)
+            case .countdown:
+                current = take
+                phase = .countdown
+                remaining = 5
+                statusChanged()
+                openPanel()
+                timer = Task { [weak self] in
+                    for _ in 0..<5 {
+                        do { try await Task.sleep(for: .seconds(1)) } catch { return }
+                        guard let self, self.phase == .countdown, self.current?.id == take.id else { return }
+                        self.remaining -= 1
+                        if self.remaining == 0 { self.sendCurrent() }
+                    }
+                }
+            }
         } catch {
             let files = (try? FileManager.default.contentsOfDirectory(atPath: outbox.folder(take).path)) ?? []
             if files.allSatisfy({ $0 == "info.json" }) { try? outbox.discard(take) }
@@ -461,6 +491,48 @@ final class Recorder {
             if !(error is CancellationError) { show(error) }
             openPanel()
         }
+    }
+
+    func review(_ take: Take) {
+        guard phase == .idle || (phase == .countdown && current?.id == take.id),
+              let saved = pending.first(where: { $0.id == take.id }) else { return }
+        timer?.cancel()
+        current = saved
+        phase = .reviewing
+        error = nil
+        statusChanged()
+        openPanel()
+    }
+
+    func editMarkers(_ edit: (inout [Marker]) -> Void) {
+        guard phase == .reviewing, var take = current else { return }
+        edit(&take.markers)
+        do {
+            try outbox.persist(take)
+            current = take
+            if let index = pending.firstIndex(where: { $0.id == take.id }) { pending[index] = take }
+            error = nil
+        } catch { show(error) }
+    }
+
+    private func finishReview() {
+        timer?.cancel()
+        timer = nil
+        current = nil
+        phase = .idle
+        statusChanged()
+    }
+
+    func keepLocal() {
+        guard phase == .countdown || phase == .reviewing else { return }
+        finishReview()
+        notice = "Saved on this Mac."
+    }
+
+    func sendCurrent() {
+        guard phase == .countdown || phase == .reviewing, let take = current else { return }
+        finishReview()
+        send(take)
     }
 
     func send(_ take: Take) {

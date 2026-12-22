@@ -48,6 +48,7 @@ private struct ClockPanel: View {
 private struct RecorderPanel: View {
     @Environment(LibraryModel.self) private var model
     @State private var autoDestination: Connection?
+    @State private var countdown = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -72,15 +73,18 @@ private struct RecorderPanel: View {
                     Text("On stop").foregroundStyle(.secondary)
                     Spacer()
                     Menu {
-                        Button("Save on iPhone", systemImage: model.automatic ? "internaldrive" : "checkmark") {
+                        Button("Always review", systemImage: model.automatic ? "internaldrive" : "checkmark") {
                             model.setAutomatic(to: nil)
                         }
                         if !model.saved.entries.isEmpty {
-                            Section("Send automatically") {
-                                WorkspaceChoices(selected: model.automatic ? model.connection?.id : nil) {
-                                    if !model.automatic || model.connection?.id != $0.id { autoDestination = $0 }
+                            ForEach([true, false], id: \.self) { timed in
+                                Section(timed ? "5-second countdown" : "Send immediately") {
+                                    WorkspaceChoices(selected: model.automatic && model.countdownEnabled == timed ? model.connection?.id : nil) {
+                                        countdown = timed
+                                        autoDestination = $0
+                                    }
+                                    .disabled(!model.canChangeDestination)
                                 }
-                                .disabled(!model.canChangeDestination)
                             }
                         }
                         Button(model.connection == nil ? "Pair workspace…" : "Manage workspaces…", systemImage: "link") {
@@ -89,7 +93,7 @@ private struct RecorderPanel: View {
                     } label: {
                         HStack(spacing: 8) {
                             Image(systemName: model.automatic ? "paperplane" : "internaldrive")
-                            Text(model.automatic ? model.connection?.displayName ?? "Send" : "Save on iPhone")
+                            Text(model.automatic ? (model.countdownEnabled ? "5-second countdown" : "Send immediately") : "Always review")
                                 .lineLimit(2).truncationMode(.middle)
                             Spacer(minLength: 6)
                             Image(systemName: "chevron.down").font(.caption).foregroundStyle(.secondary)
@@ -138,10 +142,10 @@ private struct RecorderPanel: View {
         .confirmationDialog("Send new screen recordings automatically?", isPresented: Binding(
             get: { autoDestination != nil }, set: { if !$0 { autoDestination = nil } }
         ), titleVisibility: .visible, presenting: autoDestination) { connection in
-            Button("Turn on automatic sending") { model.setAutomatic(to: connection.id) }
+            Button(countdown ? "Use 5-second countdown" : "Send immediately") { model.setAutomatic(to: connection.id, countdown: countdown) }
             Button("Cancel", role: .cancel) {}
         } message: { connection in
-            Text("When you return to Repro, new recordings will go to \(connection.displayName) at \(connection.origin.absoluteString). " + connection.target.impact)
+            Text("When you return to Repro, new recordings will go \(countdown ? "after 5 seconds" : "immediately") to \(connection.displayName) at \(connection.origin.absoluteString). " + connection.target.impact)
         }
     }
 }

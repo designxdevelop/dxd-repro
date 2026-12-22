@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync, type WriteStream } from 'node:fs'
+import { createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, type WriteStream } from 'node:fs'
 import { open } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import type { DeliveryMode, Marker, OfflineTake, WorkspaceState } from './types.ts'
@@ -119,7 +119,9 @@ export class Outbox {
       markers,
       durationMs: Math.max(1000, Math.round(durationMs)),
     }
-    writeFileSync(this.infoPath(take.id), JSON.stringify(finalized, null, 2) + '\n', { mode: 0o600 })
+    const path = this.infoPath(take.id)
+    writeFileSync(path + '.tmp', JSON.stringify(finalized, null, 2) + '\n', { mode: 0o600 })
+    renameSync(path + '.tmp', path)
     return finalized
   }
 

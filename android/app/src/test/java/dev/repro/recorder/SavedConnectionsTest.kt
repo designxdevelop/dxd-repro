@@ -17,6 +17,21 @@ class SavedConnectionsTest {
     private fun entry(key: String, target: Target = cart) = Connection(endpoint, "rc_" + key.repeat(43), target)
     private fun restore(saved: SavedConnections) = SavedConnections.read(JSONObject(saved.payload().toString()))
 
+    @Test fun countdownRequiresFreshConsentAndResetsOnWorkspaceChange() {
+        val initial = SavedConnections().add(first)
+        val countdown = restore(initial.automatic(first.id, true, countdown = true))
+        val active = countdown.selected!!
+        assertTrue(active.countdown)
+        assertTrue(active.auto)
+        val immediate = countdown.automatic(first.id, true)
+        assertFalse(immediate.selected!!.countdown)
+        assertNull(immediate.automaticDestination(first.binding(), active.consent))
+        val switched = restore(countdown.add(second).select(first.id))
+        assertFalse(switched.selected!!.countdown)
+        assertFalse(switched.selected!!.auto)
+        assertThrows(IllegalArgumentException::class.java) { first.automatic(false, countdown = true) }
+    }
+
     @Test fun resetRequiresTheSameDamagedStoreAndAnUnlockedDevice() {
         val damaged = AEADBadTagException()
         assertTrue(canResetPairings(true, "sealed", "sealed", damaged))

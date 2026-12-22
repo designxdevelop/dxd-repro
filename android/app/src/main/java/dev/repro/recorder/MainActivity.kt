@@ -55,6 +55,7 @@ class MainActivity : ComponentActivity() {
     private var exportId: String? = null
     private var dialog: AlertDialog? = null
     private var chooser: AlertDialog? = null
+    private var countdown: AlertDialog? = null
     // A pairing request can finish after a configuration change or in another visible activity.
     private val reloadWorkspaces = Runnable {
         if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) && !pairing) {
@@ -172,6 +173,11 @@ class MainActivity : ComponentActivity() {
         page.post(tick)
     }
 
+    override fun onPause() {
+        countdown?.dismiss()
+        super.onPause()
+    }
+
     override fun onStop() {
         vault.stopObserving(workspaceListener)
         page.removeCallbacks(reloadWorkspaces)
@@ -195,6 +201,17 @@ class MainActivity : ComponentActivity() {
                     timer?.text = "${now.progress}%"
                     last = now
                 } else render()
+            }
+            if (now.countdownConsent != null && hasWindowFocus() && lifecycle.currentState == Lifecycle.State.RESUMED &&
+                Session.claimCountdown(now)) {
+                last = Session.state
+                val paired = connection
+                val clip = now.clipId?.let(library::get)
+                if (paired != null && paired.countdown && paired.consent == now.countdownConsent && clip != null &&
+                    clip.sentTo == null && clip.attemptedConnection == null && !pairing && (selected == null || selected == clip.id)) {
+                    if (selected == null) openClip(clip.id)
+                    showCountdown(clip, paired)
+                }
             }
             if (now.phase == Phase.RECORDING) timer?.text = clock(now.elapsed)
             page.postDelayed(this, 250)
@@ -330,7 +347,10 @@ class MainActivity : ComponentActivity() {
         val changed = saved.selectedId != next.selectedId || saved.selected?.consent != next.selected?.consent ||
             saved.entries.map { it.id } != next.entries.map { it.id }
         saved = next
-        if (changed) chooser?.dismiss()
+        if (changed) {
+            chooser?.dismiss()
+            countdown?.dismiss()
+        }
         // A removed one-off choice stays unresolved so a different pairing is never substituted.
         if (forceRender) render() else if (changed) refreshDestination?.invoke() ?: render()
     }
@@ -412,24 +432,72 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private fun showCountdown(clip: Clip, paired: Connection) {
+        fun sendNow() {
+            if (lifecycle.currentState != Lifecycle.State.RESUMED || Session.state.busy ||
+                connection?.consent != paired.consent || selected != clip.id || library.get(clip.id) != clip) return
+            launchTask(RecorderService.action(this, RecorderService.SEND)
+                .putExtra(RecorderService.BINDING, paired.binding())
+                .putExtra(RecorderService.AUTO, paired.consent)
+                .putExtra(RecorderService.CLIP, clip.id))
+        }
+        val prompt = AlertDialog.Builder(this).setTitle("Sending in 5s")
+            .setMessage(paired.description)
+            .setPositiveButton("Send now") { _, _ -> sendNow() }
+            .setNeutralButton("Review", null)
+            .setNegativeButton("Cancel") { _, _ -> openClip(null) }
+            .create()
+        countdown = prompt
+        val timer = object : Runnable {
+            var seconds = 5
+            override fun run() {
+                if (!prompt.isShowing || countdown !== prompt) return
+                if (prompt.window?.decorView?.hasWindowFocus() != true) {
+                    prompt.dismiss()
+                    return
+                }
+                if (--seconds == 0) {
+                    prompt.dismiss()
+                    sendNow()
+                } else {
+                    prompt.setTitle("Sending in ${seconds}s")
+                    page.postDelayed(this, 1000)
+                }
+            }
+        }
+        prompt.setOnDismissListener {
+            page.removeCallbacks(timer)
+            if (countdown === prompt) countdown = null
+        }
+        prompt.show()
+        page.postDelayed(timer, 1000)
+    }
+
     private fun chooseStop() {
         val paired = connection
-        val actions = arrayOf("Save on device", paired?.target?.action ?: "Pair a workspace…")
+        val actions = if (paired == null) arrayOf("Always review", "Pair a workspace…")
+            else arrayOf("Always review", "5-second countdown", "Send immediately")
+        val selectedMode = when {
+            paired?.countdown == true -> 1
+            paired?.auto == true -> 2
+            else -> 0
+        }
         dialog = AlertDialog.Builder(this).setTitle("When recording stops")
-            .setSingleChoiceItems(actions, if (paired?.auto == true) 1 else 0) { box, index ->
+            .setSingleChoiceItems(actions, selectedMode) { box, index ->
                 box.dismiss()
                 if (paired == null) {
                     if (index == 1) pairingDialog()
                 } else if (index == 0) updateWorkspaces { it.automatic(paired.id, false) }
                 else {
-                    val target = paired.target
-                    ask("Send every new recording?", "When you stop recording, Repro will send each new video, any narration, title, notes and markers to ${paired.displayName} at ${paired.endpoint.origin}. A copy stays on this device.\n\n${target.explanation}",
-                        "Enable automatic send") { updateWorkspaces { it.automatic(paired.id, true) } }
+                    val timing = if (index == 1) "after a 5-second countdown when you return to Repro" else "immediately after you stop"
+                    ask("Send every new recording?", "Repro will send each video, narration, title, notes and markers to ${paired.displayName} at ${paired.endpoint.origin} $timing. A copy stays on this device.\n\n${paired.target.explanation}",
+                        "Enable automatic send") { updateWorkspaces { it.automatic(paired.id, true, countdown = index == 1) } }
                 }
             }.setNegativeButton("Cancel", null).show()
     }
 
     private fun render() {
+        countdown?.dismiss()
         val status = Session.state
         val justFinished = last.busy && !status.busy && last.clipId == status.clipId
         last = status
@@ -536,7 +604,12 @@ class MainActivity : ComponentActivity() {
                 put(row().apply {
                     put(label("On stop", 13.5f, MUTED), 88, left = 2)
                     val automatic = paired?.auto == true
-                    put(control(if (automatic) paired.target.action else "Save on device", if (automatic) Symbol.SEND else Symbol.SAVE,
+                    val mode = when {
+                        paired?.countdown == true -> "5-second countdown"
+                        automatic -> "Send immediately"
+                        else -> "Always review"
+                    }
+                    put(control(mode, if (automatic) Symbol.SEND else Symbol.SAVE,
                         selector = true, perform = if (busy) null else ::chooseStop), 0, 46, 1f)
                 }, top = 10)
                 put(control("Start recording", Symbol.RECORD, primary = true,

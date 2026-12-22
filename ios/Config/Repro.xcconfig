@@ -5,5 +5,5 @@ REPRO_APP_GROUP = group.$(REPRO_BUNDLE_ID)
 #include? "Local.xcconfig"
 
 // The app and broadcast extension share these values in every configuration.
-MARKETING_VERSION = 1.1.0
-CURRENT_PROJECT_VERSION = 2
+MARKETING_VERSION = 1.2.0
+CURRENT_PROJECT_VERSION = 3

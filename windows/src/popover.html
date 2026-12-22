@@ -57,7 +57,7 @@
         <span>Astra video review (paid OpenAI API)</span>
       </label>
       <button id="connect-astra-link" type="button" class="link-btn small" hidden>Configure OpenAI API key in Settings for Astra</button>
-      <p id="connect-destination" class="muted small">On stop, Repro starts Codex in this folder.</p>
+      <p id="connect-destination" class="muted small">On upload, Repro starts Codex in this folder.</p>
       <p id="connect-error" class="error-text small" role="alert" hidden></p>
       <button id="connect-submit" type="button" class="cta">Connect for review</button>
       <button id="connect-cancel" type="button" class="ghost">Cancel</button>
@@ -72,7 +72,7 @@
     </section>
 
     <main id="main-content">
-      <section class="meter">
+      <section id="meter" class="meter">
         <div id="timer-display" class="timer">00:00</div>
         <div class="status-line">
           <span id="status-dot" class="dot"></span>
@@ -117,6 +117,15 @@
 
         <textarea id="notes-input" class="notes" rows="2" maxlength="4000" placeholder="What needs fixing?" hidden></textarea>
 
+        <label class="delivery-row">
+          <span class="muted">Upload</span>
+          <select id="send-mode" class="ctrl">
+            <option value="immediate">Send immediately</option>
+            <option value="countdown">Countdown (5 seconds)</option>
+            <option value="review">Always review</option>
+          </select>
+        </label>
+
         <button id="primary-btn" type="button" class="cta">Start recording</button>
         <button id="request-cancel" type="button" class="ghost" hidden>Cancel</button>
 
@@ -156,6 +165,35 @@
             <button id="discard-no" type="button" class="secondary">Keep</button>
           </div>
         </div>
+      </section>
+
+      <section id="review-panel" class="panel" hidden>
+        <strong id="review-title" role="status"></strong>
+        <div id="review-editor" hidden>
+          <div id="review-frame">
+            <video id="review-video" playsinline preload="auto" title="Click to add a pin"></video>
+            <div id="review-pins"></div>
+          </div>
+          <p id="video-error" class="error-text small" hidden>Replay unavailable. Your recording is saved locally.</p>
+          <div class="inline-form">
+            <button id="play" class="secondary">Play</button>
+            <input id="scrub" type="range" min="0" step="1" value="0" aria-label="Recording position" />
+            <output id="position">00:00</output>
+          </div>
+          <div class="inline-form">
+            <input id="review-label" type="text" maxlength="500" placeholder="Optional label" aria-label="Marker label" />
+            <button class="secondary" id="add-time">Mark time</button>
+          </div>
+          <span class="small muted" id="pin-hint">Click the video to pin a spot at this time.</span>
+          <div id="review-list"></div>
+          <p id="review-error" class="error-text small" role="alert" hidden></p>
+        </div>
+        <div class="live-actions">
+          <button id="review-cancel" class="ghost">Cancel</button>
+          <button id="review-open" class="secondary">Review</button>
+          <button id="review-send" class="cta">Send now</button>
+        </div>
+        <span id="review-help" class="muted small">Cancel keeps this recording on your PC.</span>
       </section>
 
       <section id="progress-panel" class="panel" hidden>

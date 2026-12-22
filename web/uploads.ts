@@ -3,7 +3,7 @@ import { CHUNK_SIZE, MAX_BYTES, type Metadata, type Recording } from '../shared/
 import { api, ApiError, message } from './api.ts'
 
 export type Delivery = { project: string; repositoryId?: string; share: boolean }
-type Fields = Metadata & Delivery & { source: 'screen' | 'upload' }
+export type Fields = Metadata & Delivery & { source: 'screen' | 'upload' }
 // Records created before workspace binding have no trustworthy destination.
 type Pending = { id: string; workspaceId?: string; video: Blob; fields: Fields }
 const workspaceMismatch = 'Reopen the original workspace or download the original.'
@@ -57,6 +57,9 @@ export class Upload {
       this.uncertain = true
     }
   }
+
+  defer = false
+  preview() { return new Blob(this.parts, { type: this.parts[0]?.type }) }
 
   get bytes() { return this.buffered }
 
@@ -133,6 +136,7 @@ export class Upload {
     if (this.buffered + blob.size > MAX_BYTES) throw new Error('Recording is too large.')
     this.parts.push(blob)
     this.buffered += blob.size
+    if (this.defer) return
     this.chain = this.chain.then(async () => {
       if (this.paused || this.pending || this.aborted.signal.aborted) return
       // Check before streaming each live blob in case a different workspace
@@ -145,13 +149,20 @@ export class Upload {
     })
   }
 
-  finish(fields: Fields) {
+  finish(fields: Fields, local = false) {
     if (this.aborted.signal.aborted) return
     const video = this.parts.length === 1 ? this.parts[0] : new Blob(this.parts, { type: this.parts[0]?.type })
     this.parts = []
     this.pending = { id: this.id, workspaceId: this.workspaceId, video, fields }
-    this.stored = remember(this.pending).catch(() => { /* Keep the in-memory copy if browser storage is full. */ })
-    void this.save(false)
+    if (!local) this.stored = remember(this.pending).catch(() => { /* Keep the in-memory copy if browser storage is full. */ })
+    if (local) {
+      this.error = 'Kept in this browser. Resume to send.'
+      this.publish()
+      this.stored = remember(this.pending).catch(() => {
+        this.error = 'Browser storage full. Download the original before closing.'
+        this.publish()
+      })
+    } else void this.save(false)
   }
 
   async save(asDraft = false) {

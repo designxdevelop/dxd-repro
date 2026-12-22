@@ -1,3 +1,5 @@
+import { PinPlayer } from './PinPlayer.tsx'
+import { pinLabel } from '../shared/types.ts'
 import { useEffect, useRef, useState } from 'react'
 import {
   ArrowDownToLine, ArrowLeft, Check, CheckCircle2, CircleAlert, ClipboardCopy, CopyPlus, Flag, GitBranch, Lock,
@@ -128,7 +130,7 @@ export function Review({ item, workspace, back, sessions, selectProject, connect
         `# Bug report: ${item.title}`,
         `- Project: ${item.project} · Duration: ${time(item.durationMs)}`,
         '', '## Notes', item.notes,
-        '', '## Markers', ...item.markers.map(m => `- [${time(m.atMs)}] ${m.text}`),
+        '', '## Markers', ...item.markers.map(m => `- [${time(m.atMs)}] ${m.text}${pinLabel(m)}`),
         '', '## Narration transcript', ...item.transcript.map(t => `- [${time(t.atMs)}] ${t.text}`),
       ].join('\n')
     }
@@ -202,9 +204,8 @@ export function Review({ item, workspace, back, sessions, selectProject, connect
     <div className="review-grid">
       <div className="player-column">
         {ready ? <div className="player-box">
-          <video ref={video} className="player" controls playsInline preload="metadata" aria-label={fields.title}
-            poster={videoUrl(item, 'poster')} src={videoUrl(item)}
-            onTimeUpdate={event => setPosition(Math.round(event.currentTarget.currentTime * 1000))} />
+          <PinPlayer video={video} title={fields.title} poster={videoUrl(item, 'poster')} src={videoUrl(item)}
+            markers={fields.markers} position={position} setPosition={setPosition} />
           {!!fields.markers.length && <div className="cue-strip">
             {fields.markers.map((marker, index) => <button key={index} type="button"
               style={{ left: Math.min(100, marker.atMs * 100 / item.durationMs) + '%' }}

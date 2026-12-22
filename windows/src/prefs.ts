@@ -1,13 +1,14 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
-import type { CaptureSource } from './types.ts'
+import type { CaptureSource, SendMode } from './types.ts'
 
 export function appDataRoot(env = process.env): string {
   return join(env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local'), 'Repro')
 }
 
 export interface DesktopPrefs {
+  sendMode: SendMode
   source: CaptureSource
   microphone: boolean
   systemAudio: boolean
@@ -15,6 +16,7 @@ export interface DesktopPrefs {
 }
 
 const defaults: DesktopPrefs = {
+  sendMode: 'countdown',
   source: 'display',
   microphone: true,
   systemAudio: false,
@@ -35,6 +37,7 @@ export class PrefsStore {
       if (!existsSync(this.file)) return structuredClone(defaults)
       const raw = JSON.parse(readFileSync(this.file, 'utf8')) as Partial<DesktopPrefs>
       return {
+        sendMode: raw.sendMode === 'review' || raw.sendMode === 'immediate' ? raw.sendMode : 'countdown',
         source: raw.source === 'android' ? 'android' : 'display',
         microphone: typeof raw.microphone === 'boolean' ? raw.microphone : true,
         systemAudio: Boolean(raw.systemAudio),
@@ -54,6 +57,11 @@ export class PrefsStore {
 
   get(): DesktopPrefs {
     return this.data
+  }
+
+  setSendMode(mode: SendMode) {
+    this.data.sendMode = mode
+    this.save()
   }
 
   setAudioAndSource(patch: Partial<Pick<DesktopPrefs, 'source' | 'microphone' | 'systemAudio'>>) {

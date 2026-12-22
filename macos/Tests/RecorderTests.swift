@@ -162,6 +162,60 @@ struct RecorderTests {
         #expect(f.outbox.pending().isEmpty)
     }
 
+    @Test func reviewInterceptsCountdownAndPersistsPins() async throws {
+        let f = Scratch()
+        defer { f.remove() }
+        let model = f.recorder()
+        model.update(f.workspace())
+        #expect(model.afterRecording == .countdown)
+        await model.start(using: SampleCapture()) { true }
+        model.stop()
+        #expect(model.phase == .countdown)
+        #expect(model.remaining == 5)
+        let take = try #require(model.current)
+        model.review(take)
+        #expect(model.phase == .reviewing)
+        let view = NSHostingView(rootView: RecorderMenu(model: model))
+        #expect(view.fittingSize.width == 560)
+        model.editMarkers { $0.append(Marker(atMs: 420, text: "Here", x: 0.15, y: 0.8)) }
+        model.keepLocal()
+        #expect(model.phase == .idle)
+        let saved = try #require(f.outbox.pending().first)
+        #expect(saved.markers == [Marker(atMs: 420, text: "Here", x: 0.15, y: 0.8)])
+        let payload = try JSONSerialization.jsonObject(with: saved.payload(bytes: 1)) as? [String: Any]
+        let markers = try #require(payload?["markers"] as? [[String: Any]])
+        #expect(markers.first?["x"] as? Double == 0.15)
+        #expect(markers.first?["y"] as? Double == 0.8)
+        model.review(take)
+        #expect(model.current?.markers == saved.markers)
+        try await Task.sleep(for: .milliseconds(1100))
+        #expect(model.remaining == 5)
+        #expect(model.phase == .reviewing)
+        model.keepLocal()
+    }
+
+    @Test func cancelCountdownAndRememberReviewPreference() async throws {
+        let f = Scratch()
+        defer { f.remove() }
+        let model = f.recorder()
+        model.update(f.workspace())
+        await model.start(using: SampleCapture()) { true }
+        model.stop()
+        model.keepLocal()
+        #expect(model.phase == .idle)
+        #expect(model.pending.count == 1)
+        model.afterRecording = .review
+        let next = f.recorder()
+        next.update(f.workspace())
+        await next.start(using: SampleCapture()) { true }
+        next.stop()
+        #expect(next.phase == .reviewing)
+        #expect(next.pending.count == 2)
+        next.keepLocal()
+        next.afterRecording = .immediate
+        #expect(f.recorder().afterRecording == .immediate)
+    }
+
     @Test func stopPersistsOfflineAndDiscardKeepsTheEarlierClip() async throws {
         let f = Scratch()
         defer { f.remove() }

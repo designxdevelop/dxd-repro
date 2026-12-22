@@ -1,6 +1,6 @@
 {
   "name": "repro-windows",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "type": "module",
   "private": true,
   "description": "Record a screen or Android USB device and hand narrated bug reports to coding agents.",

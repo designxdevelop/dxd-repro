@@ -79,6 +79,7 @@ private final class MenuDelegate: NSObject, NSApplicationDelegate, NSPopoverDele
     }
 
     func popoverDidClose(_ notification: Notification) {
+        if model.phase == .reviewing { model.keepLocal() }
         model.dismissScreenRequest()
     }
 

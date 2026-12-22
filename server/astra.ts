@@ -1,3 +1,4 @@
+import { pinLabel } from '../shared/types.ts'
 import { z } from 'zod'
 import type { Recording } from '../shared/types.ts'
 import { readFrames, readSoundtrack, videoMetadata, type FrameRead } from './media.ts'
@@ -183,9 +184,10 @@ export async function reviewVideo(
     const times = item.markers.map(m => m.atMs).filter(ms =>
       Number.isSafeInteger(ms) && ms >= 0 && ms < meta.duration_seconds * 1000,
     ).slice(0, 12).map(ms => ms / 1000)
+    const pins = item.markers.filter(m => pinLabel(m)).slice(0, 12).map(m => `${m.atMs / 1000}s${pinLabel(m)}`)
     const input: unknown[] = [{
       role: 'user', content: [
-        { type: 'input_text', text: 'Review the recording.' + (times.length ? ` Marked seconds: ${times.join(', ')}.` : '') },
+        { type: 'input_text', text: 'Review the recording.' + (times.length ? ` Marked seconds: ${times.join(', ')}.` : '') + (pins.length ? ' Inspect ' + pins.join(', ') : '') },
         { type: 'input_video_reference', execution: 'client', video_id: videoId },
       ],
     }]

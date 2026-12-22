@@ -31,6 +31,7 @@ internal data class Status(
     val markers: Int = 0,
     val progress: Int = 0,
     val message: String? = null,
+    val countdownConsent: String? = null,
 ) {
     val busy get() = phase != Phase.IDLE
     val elapsed get() = if (started > 0) SystemClock.elapsedRealtime() - started else 0L
@@ -40,7 +41,14 @@ internal data class Status(
 internal object Session {
     @Volatile var state = Status()
         private set
-    fun publish(status: Status) {
+    // Only one foreground activity can claim an automatic countdown for this take.
+    @Synchronized fun claimCountdown(status: Status): Boolean {
+        if (state !== status || status.countdownConsent == null) return false
+        state = status.copy(countdownConsent = null)
+        return true
+    }
+
+    @Synchronized fun publish(status: Status) {
         state = status
     }
 }
@@ -120,7 +128,9 @@ class RecorderService : Service() {
                             automatic = if (consent != null) vault.read()?.automaticDestination(binding, consent) else null
                             beginRecording(intent, mic)
                         } else {
-                            val paired = vault.read()?.entries?.singleOrNull { it.matches(binding) }
+                            val paired = vault.read()?.entries?.singleOrNull {
+                                it.matches(binding) && (consent == null || (it.countdown && it.consent == consent))
+                            }
                             send(library.get(id), paired, intent.getStringExtra(CONFIRMED_PREVIOUS))
                         }
                     }
@@ -229,7 +239,8 @@ class RecorderService : Service() {
         val target = automatic
         val latest = target?.let { vault.read()?.automaticDestination(it.binding(), it.consent) }
         if (target != null && !interrupted && !closed && latest?.target == target.target) {
-            send(clip, target)
+            if (target.countdown) finishTask("Saved on this device.", clip, target.consent)
+            else send(clip, target)
         } else {
             finishTask(if (interrupted) "Recording interrupted. Saved on this device." else "Saved on this device.", clip)
         }
@@ -299,9 +310,9 @@ class RecorderService : Service() {
         }
     }
 
-    private fun finishTask(message: String, clip: Clip? = null) {
+    private fun finishTask(message: String, clip: Clip? = null, countdownConsent: String? = null) {
         Handler(mainLooper).post {
-            Session.publish(Status(clipId = clip?.id, message = message))
+            Session.publish(Status(clipId = clip?.id, message = message, countdownConsent = countdownConsent))
             if (!closed) {
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 if (clip != null) {

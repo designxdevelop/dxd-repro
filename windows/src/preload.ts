@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { CaptureSource, ConnectInput, DeliveryMode, DesktopBridgeState, DesktopSource, Marker, OfflineTake } from './types.ts'
+import type { CaptureSource, ConnectInput, DeliveryMode, DesktopBridgeState, DesktopSource, Marker, OfflineTake, SendMode } from './types.ts'
 
 const api = {
   getState: (): Promise<DesktopBridgeState> => ipcRenderer.invoke('state:get'),
@@ -18,6 +18,10 @@ const api = {
   login: (password: string): Promise<void> => ipcRenderer.invoke('workspace:login', password),
   setProject: (project: string): Promise<void> => ipcRenderer.invoke('prefs:project', project),
   setDelivery: (delivery: DeliveryMode): Promise<void> => ipcRenderer.invoke('prefs:delivery', delivery),
+  setSendMode: (mode: SendMode): Promise<void> => ipcRenderer.invoke('prefs:send-mode', mode),
+  reviewAction: (id: string, action: 'review' | 'send' | 'cancel'): Promise<void> =>
+    ipcRenderer.invoke('review:action', id, action),
+  editMarkers: (id: string, markers: Marker[]): Promise<void> => ipcRenderer.invoke('review:markers', id, markers),
   setSource: (source: CaptureSource): Promise<void> => ipcRenderer.invoke('prefs:source', source),
   setAudio: (patch: { microphone?: boolean; systemAudio?: boolean }): Promise<void> => ipcRenderer.invoke('prefs:audio', patch),
   setNotes: (notes: string): Promise<void> => ipcRenderer.invoke('prefs:notes', notes),

@@ -340,3 +340,30 @@ button {
 .picker-item:hover { border-color: var(--coral); }
 .picker-item img { width: 100%; height: 78px; object-fit: cover; border-radius: 4px; background: #000; }
 .picker-item span { max-width: 100%; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+#review-editor { display: grid; gap: 8px; min-width: 0; }
+#review-frame { position: relative; margin: auto; max-width: 100%; }
+#review-video { display: block; width: 100%; height: auto; cursor: crosshair; }
+#review-pins { position: absolute; inset: 0; pointer-events: none; }
+#review-pins span {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  background: var(--coral);
+  color: var(--ink);
+  border: 2px solid white;
+  box-shadow: 0 1px 4px black;
+  width: 24px;
+  line-height: 20px;
+  text-align: center;
+  font-weight: 700;
+  font-size: 11px;
+}
+#review-editor .inline-form { align-items: center; }
+#review-label, #scrub { min-width: 0; flex: 1; accent-color: var(--coral); }
+#position { font-variant-numeric: tabular-nums; }
+#play { width: 65px; }
+#review-list { max-height: 90px; overflow-y: auto; }
+#review-list .link-btn { padding: 5px 0; }
+#review-list .link-btn:first-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+#review-title { overflow-wrap: anywhere; }

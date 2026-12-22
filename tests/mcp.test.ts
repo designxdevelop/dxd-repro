@@ -16,7 +16,7 @@ function recording(id: string, overrides: Partial<Feedback> = {}): Feedback {
     id, title: 'Cart count', project: 'Storefront', status: 'queued', source: 'screen',
     notes: 'The badge is stale.', reply: null, error: null, durationMs: 6000,
     hasAudio: true, width: 1280, height: 720, transcriptState: 'ready',
-    markers: [{ atMs: 3281, text: 'Checkout' }], transcript: [{ atMs: 200, text: 'Watch the counter.' }],
+    markers: [{ atMs: 3281, text: 'Checkout', x: 0, y: 0.75 }], transcript: [{ atMs: 200, text: 'Watch the counter.' }],
     createdAt: now, updatedAt: now, sharedAt: now, ...overrides,
   }
 }

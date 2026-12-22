@@ -39,6 +39,13 @@ func clockText(_ seconds: Int) -> String {
 struct Marker: Codable, Equatable, Sendable {
     var atMs: Int
     var text: String
+    var x: Double?
+    var y: Double?
+
+    var validPin: Bool {
+        if let x, let y { return (0...1).contains(x) && (0...1).contains(y) }
+        return x == nil && y == nil
+    }
 }
 
 struct ClipInfo: Codable, Equatable, Sendable {
@@ -53,7 +60,7 @@ struct ClipInfo: Codable, Equatable, Sendable {
             throw ReproError("Enter a title of up to 160 characters.")
         }
         guard notes.utf16.count <= Limits.notes, markers.count <= Limits.markers,
-              markers.allSatisfy({ (0..<durationMs).contains($0.atMs) && $0.text.utf16.count <= Limits.markerText }) else {
+              markers.allSatisfy({ $0.validPin && (0..<durationMs).contains($0.atMs) && $0.text.utf16.count <= Limits.markerText }) else {
             throw ReproError("Check the notes and marked times before sending.")
         }
         info.markers.sort { $0.atMs < $1.atMs }
@@ -68,6 +75,7 @@ struct ClipInfo: Codable, Equatable, Sendable {
 struct SendConsent: Codable, Equatable, Sendable {
     let generation: UUID
     let connection: UUID
+    var countdown: Bool?
 }
 
 struct Clip: Identifiable, Codable, Equatable, Sendable {
@@ -79,6 +87,16 @@ struct Clip: Identifiable, Codable, Equatable, Sendable {
     var sentTo: String?
     var attemptedConnection: UUID?
     var failed = false
+    var needsReview: Bool?
+
+    // Persist this before presenting a countdown or opening a clip for review.
+    // An interrupted timer must never authorize a future upload.
+    func heldForReview() -> Clip {
+        var held = self
+        held.pendingGeneration = nil
+        held.needsReview = nil
+        return held
+    }
 
     func needsRerouteWarning(to connection: UUID) -> Bool {
         failed && attemptedConnection != connection
@@ -91,8 +109,7 @@ struct Clip: Identifiable, Codable, Equatable, Sendable {
             throw ReproError("Check the previous upload before sending to another workspace.")
         }
         _ = try info.header(durationMs: durationMs)
-        var pending = self
-        pending.pendingGeneration = nil
+        var pending = heldForReview()
         pending.attemptedConnection = connection
         pending.failed = true
         return pending
@@ -223,7 +240,8 @@ struct Library: Sendable {
         let title = kind + " · " + take.created.formatted(date: .abbreviated, time: .shortened)
         let clip = Clip(id: take.id, created: take.created, info: ClipInfo(title: title),
                         durationMs: max(1, Int((seconds * 1000).rounded())),
-                        pendingGeneration: allowAuto ? take.generation : nil)
+                        pendingGeneration: allowAuto ? take.generation : nil,
+                        needsReview: !take.imported && (!allowAuto || take.generation == nil))
         try encode(clip, to: take.folder.appending(path: "clip.json"))
         try fm.removeItem(at: take.folder.appending(path: "started.json"))
         try fm.moveItem(at: take.folder, to: folder(take.id))

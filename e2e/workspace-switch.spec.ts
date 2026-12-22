@@ -87,6 +87,7 @@ test('a stale live recorder checks the original workspace before transferring an
     return route.fallback()
   })
   await page.goto(setup.origin)
+  await page.getByLabel('After recording').selectOption('immediate')
   const first = page.waitForResponse(response => response.url().includes('/api/uploads/'))
   await page.getByRole('button', { name: /Start recording/ }).click()
   expect((await first).status()).toBe(409)

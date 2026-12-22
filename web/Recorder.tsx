@@ -9,7 +9,8 @@ import { readSetting, saveSetting, time } from './api.ts'
 import { Capture, captureSupported, defaultPreferences, microphone, type CapturePreferences } from './capture.ts'
 import { Meter, Signal } from './Signal.tsx'
 import { Confirmation, IconButton, McpIcon, Menu, Option, Spinner, Toggle } from './ui.tsx'
-import type { Delivery, Upload as Transfer } from './uploads.ts'
+import { AfterRecording } from './AfterRecording.tsx'
+import type { Delivery, Fields, Upload as Transfer } from './uploads.ts'
 
 interface RecorderProps {
   delivery: Delivery
@@ -161,6 +162,7 @@ export function Recorder({ delivery, repository, setDelivery, createUpload, file
   const [prefs, setPrefs] = useState<CapturePreferences>(() => ({ ...defaultPreferences, ...readSetting('capture', {}) }))
   const current = useRef<Capture | null>(null)
   const [session, setSession] = useState<Capture>()
+  const [review, setReview] = useState<{ fields: Fields; source: Blob; job: Transfer }>()
   const [waiting, setWaiting] = useState(false)
   const [discard, setDiscard] = useState(false)
   const [problem, setProblem] = useState('')
@@ -184,14 +186,20 @@ export function Recorder({ delivery, repository, setDelivery, createUpload, file
   }
 
   const start = async () => {
-    if (current.current || !media) return
+    if (review || current.current || !media) return
     setProblem('')
     if (!supported) return filePicker()
     setWaiting(true)
     onActive(true)
     const session = new Capture(prefs, delivery, createUpload(), {
       update: () => redraw(previous => previous + 1),
-      done: finish, warn: notify,
+      done: fields => {
+        if (!fields) return finish()
+        setSession(undefined)
+        setWaiting(false)
+        setDiscard(false)
+        setReview({ fields, source: session.upload.preview(), job: session.upload })
+      }, warn: notify,
     })
     current.current = session
     try {
@@ -220,7 +228,7 @@ export function Recorder({ delivery, repository, setDelivery, createUpload, file
 
   useLayoutEffect(() => {
     function keydown(event: KeyboardEvent) {
-      if (event.ctrlKey || event.metaKey || event.altKey || event.repeat || event.defaultPrevented) return
+      if (review || event.ctrlKey || event.metaKey || event.altKey || event.repeat || event.defaultPrevented) return
       if ((event.target as Element)?.closest?.('input,textarea,select,[contenteditable]') || document.querySelector('dialog[open], .menu-panel')) return
       const key = event.key.toLowerCase()
       if (key === 'r') {
@@ -257,7 +265,14 @@ export function Recorder({ delivery, repository, setDelivery, createUpload, file
     } catch { notify('Floating controls are unavailable in this browser.') }
   }
 
-  return <section className="recorder" aria-label="Screen recorder">
+  if (review) return <AfterRecording initial={review.fields} source={review.source} countdown={prefs.after !== 'review'}
+    finish={(fields, local) => {
+      review.job.finish(fields, local)
+      setReview(undefined)
+      finish()
+    }} />
+
+  return <section className="recorder"  aria-label="Screen recorder">
     <div className="section-title capture-title">
       <h1>{session ? (session.state === 'paused' ? 'Recording paused' : 'Recording') : 'New recording'}</h1>
       {session
@@ -324,6 +339,14 @@ export function Recorder({ delivery, repository, setDelivery, createUpload, file
         </>}
       </div>
     </div>
+    {!session && supported && <label className="after-mode">After recording
+      <select disabled={waiting} value={prefs.after ?? 'countdown'}
+        onChange={e => change({ after: e.target.value as CapturePreferences['after'] })}>
+        <option value="countdown">5-second countdown</option>
+        <option value="review">Always review</option>
+        <option value="immediate">Send immediately</option>
+      </select>
+    </label>}
     {(!media || problem || !supported) && <p role="alert" className="capture-warning"><CircleAlert size={16} />
       {!media ? 'Install FFmpeg and FFprobe, then restart Repro to process recordings.' :
         problem || 'Screen capture needs a supported desktop browser over HTTPS or localhost. You can upload a video here.'}</p>}

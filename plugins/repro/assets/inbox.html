@@ -253,7 +253,7 @@ async function detail(item,back){
     moments.replaceChildren()
     for(const marker of [...data.markers,...data.transcript].sort((a,b)=>a.atMs-b.atMs)){
       const row=el('p')
-      row.append(button(time(marker.atMs),()=>seek(marker.atMs),'moment'),document.createTextNode(' '+(marker.text || 'Marked moment')))
+      row.append(button(time(marker.atMs),()=>seek(marker.atMs),'moment'),document.createTextNode(' '+(marker.text || 'Marked moment')+(marker.x==null?'':` · Pin at ${Math.round(marker.x*100)}% from left, ${Math.round(marker.y*100)}% from top`)))
       moments.append(row)
     }
     if(next!==null)moments.append(more)

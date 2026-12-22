@@ -114,7 +114,9 @@ struct Workspace: Decodable {
 
 struct Marker: Codable, Equatable {
     let atMs: Int
-    let text: String
+    var text: String
+    var x: Double?
+    var y: Double?
 }
 
 struct Take: Codable, Identifiable {

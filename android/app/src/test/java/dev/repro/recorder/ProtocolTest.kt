@@ -95,6 +95,38 @@ class ProtocolTest {
         }.isFailure)
     }
 
+    @Test fun pinsStayAttachedToTheTimestampAndLegacyMarkersRemainUnpositioned() {
+        val clip = Clip(UUID.randomUUID().toString(), 1L, 2000, "Cart", markers = listOf(
+            Marker(0, "Start"), Marker(566, "", 0.0, 1.0), Marker(1000, "Total", .125, .875)
+        ))
+        assertEquals(clip, Clip.read(clip.json()))
+        val wire = JSONObject(String(Base64.getDecoder().decode(clip.header()), Charsets.UTF_8)).getJSONArray("markers")
+        assertFalse(wire.getJSONObject(0).has("x"))
+        assertFalse(wire.getJSONObject(0).has("y"))
+        assertEquals(566, wire.getJSONObject(1).getInt("atMs"))
+        assertEquals(.125, wire.getJSONObject(2).getDouble("x"), 0.0)
+        assertEquals(.875, wire.getJSONObject(2).getDouble("y"), 0.0)
+        assertThrows(IllegalArgumentException::class.java) { Marker(0, "", .1, null) }
+        assertThrows(IllegalArgumentException::class.java) { Marker(0, "", -.1, .5) }
+        assertThrows(IllegalArgumentException::class.java) { Marker(0, "", .2, Double.NaN) }
+    }
+
+    @Test fun countdownIsClaimedOnlyOnceAndCannotConsumeANewerTake() {
+        val first = Status(clipId = UUID.randomUUID().toString(), countdownConsent = UUID.randomUUID().toString())
+        val second = first.copy(clipId = UUID.randomUUID().toString())
+        try {
+            Session.publish(first)
+            assertTrue(Session.claimCountdown(first))
+            assertNull(Session.state.countdownConsent)
+            assertFalse(Session.claimCountdown(first))
+            Session.publish(second)
+            assertFalse(Session.claimCountdown(first))
+            assertTrue(Session.claimCountdown(second))
+        } finally {
+            Session.publish(Status())
+        }
+    }
+
     @Test fun captureSizeIsAlignedAndPreservesOrientation() {
         assertEquals(720 to 1600, videoSize(1080, 2400))
         assertEquals(1600 to 720, videoSize(2400, 1080))

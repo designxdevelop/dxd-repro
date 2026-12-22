@@ -46,7 +46,9 @@ struct RecorderMenu: View {
     var body: some View {
         VStack(spacing: 0) {
             header
-            if !choices.isEmpty, !model.screenRequested { connection }
+            if model.phase == .reviewing, let take = model.current {
+                RecordingReview(model: model, take: take).id(take.id)
+            } else if !choices.isEmpty, !model.screenRequested { connection }
             else {
                 meter
                 VStack(alignment: .leading, spacing: 13) {
@@ -62,7 +64,7 @@ struct RecorderMenu: View {
                 if !model.working { footer }
             }
         }
-        .frame(width: 356)
+        .frame(width: model.phase == .reviewing ? 560 : 356)
         .fixedSize(horizontal: false, vertical: true)
         .background(Color.ink)
         .preferredColorScheme(.dark)
@@ -77,7 +79,7 @@ struct RecorderMenu: View {
             Text("Repro").font(.system(size: 18, weight: .semibold)).tracking(-0.65)
             Text("/").foregroundStyle(.tertiary).font(.system(size: 16))
             if model.working {
-                Text(model.project).foregroundStyle(.secondary).lineLimit(1)
+                Text(model.current?.project ?? model.project).foregroundStyle(.secondary).lineLimit(1)
             } else {
                 Menu {
                     Text("Workspaces")
@@ -190,7 +192,7 @@ struct RecorderMenu: View {
                 .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         HStack {
-            Text("On stop").foregroundStyle(.secondary)
+            Text("Destination").foregroundStyle(.secondary)
             Spacer()
             Menu {
                 Button("Run Codex") {
@@ -205,7 +207,14 @@ struct RecorderMenu: View {
                          icon: model.delivery == .codex ? "terminal" : model.delivery == .mcp ? "cable.connector" : "doc")
             }
             .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).frame(width: 212)
-            .disabled(model.offline || model.loading).accessibilityLabel("On stop")
+            .disabled(model.offline || model.loading).accessibilityLabel("Destination")
+        }
+        if !model.offline {
+            Picker("After recording", selection: $model.afterRecording) {
+                ForEach(Recorder.AfterRecording.allCases, id: \.self) { mode in
+                    Text(mode.rawValue).tag(mode)
+                }
+            }.pickerStyle(.menu)
         }
         if model.screenRequested && !model.offline {
             Text(model.destinationNotice).font(.caption).foregroundStyle(.secondary)
@@ -277,7 +286,7 @@ struct RecorderMenu: View {
                     Button("Open folder") { model.reveal() }
                     Divider()
                     ForEach(model.pending) { take in
-                        Button(take.project + " · " + take.title) { model.reveal(take) }
+                        Button("Review · " + take.project + " · " + take.title) { model.review(take) }
                     }
                 } label: {
                     Label("Saved on Mac (\(model.pending.count))", systemImage: "folder")
@@ -326,6 +335,13 @@ struct RecorderMenu: View {
                 Text(model.source.title)
                 Spacer()
                 Button("Cancel") { model.stop(discard: true) }.buttonStyle(.bordered)
+            }
+        } else if model.phase == .countdown, let take = model.current {
+            Text(take.delivery.label + " · " + take.project).lineLimit(1)
+            HStack {
+                Button("Review") { model.review(take) }.buttonStyle(ActionButton())
+                Button("Send now", action: model.sendCurrent).buttonStyle(.bordered).controlSize(.large)
+                Button("Cancel", action: model.keepLocal).help("Keep on this Mac")
             }
         } else if model.phase == .sending {
             ProgressView(value: model.progress).tint(.coral)

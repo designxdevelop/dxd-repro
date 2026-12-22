@@ -12,14 +12,16 @@ import {
 } from 'electron'
 import { autoUpdater } from 'electron-updater'
 import { createWriteStream, existsSync, readFileSync, rmSync, type WriteStream } from 'node:fs'
+import { pathToFileURL } from 'node:url'
 import { join, resolve } from 'node:path'
 import { AndroidSession, findAndroidTools } from './android.ts'
 import { Outbox } from './outbox.ts'
 import { appDataRoot, PrefsStore } from './prefs.ts'
+import { ReviewTimer, validMarkers } from './review.ts'
 import { WorkspaceAuthError, WorkspaceRuntime } from './runtime.ts'
 import { chooseRepositoryFolders, WorkspaceWindow } from './workspace-window.ts'
 import { savedDelivery } from './workspace.ts'
-import type { CaptureSource, ConnectInput, DeliveryMode, DesktopBridgeState, Marker, OfflineTake, WorkspaceState } from './types.ts'
+import type { CaptureSource, ConnectInput, DeliveryMode, DesktopBridgeState, Marker, OfflineTake, SendMode, WorkspaceState } from './types.ts'
 
 const POPOVER_WIDTH = 360
 const POPOVER_MAX_HEIGHT = 640
@@ -73,6 +75,8 @@ const state: DesktopBridgeState = {
   progress: 0,
   project: 'General',
   delivery: 'draft',
+  sendMode: stored.sendMode,
+  review: null,
   source: stored.source,
   microphone: stored.microphone,
   systemAudio: stored.systemAudio,
@@ -199,6 +203,48 @@ async function refreshWorkspace() {
     state.loading = false
     pushState()
   }
+}
+
+const reviewTimer = new ReviewTimer()
+
+function afterCapture(take: OfflineTake) {
+  state.notes = ''
+  state.markers = []
+  if (state.sendMode === 'immediate') return uploadTake(take)
+  return openReview(take, state.sendMode === 'countdown')
+}
+
+function openReview(take: OfflineTake, countdown = false) {
+  state.error = null
+  state.phase = 'review'
+  state.review = { take, url: pathToFileURL(outbox.moviePath(take)).href, seconds: null }
+  showPopover(false)
+  if (countdown && state.workspace?.media) {
+    reviewTimer.start(seconds => {
+      if (state.review?.take.id !== take.id) return
+      state.review.seconds = seconds
+      pushState()
+    }, () => finishReview(take.id, 'send'))
+  } else {
+    pushState()
+  }
+}
+
+function finishReview(id: string, action: 'review' | 'send' | 'cancel') {
+  const review = state.review
+  if (!review || review.take.id !== id || state.phase !== 'review') return
+  reviewTimer.stop()
+  if (action === 'review') {
+    review.seconds = null
+    pushState()
+    return
+  }
+  state.review = null
+  if (action === 'send') return uploadTake(review.take)
+  state.pending = outbox.pending()
+  state.phase = 'idle'
+  state.notice = 'Recording saved on this PC.'
+  pushState()
 }
 
 async function uploadTake(take: OfflineTake) {
@@ -379,6 +425,26 @@ function setupIPC(popover: BrowserWindow) {
       video: { id, name: 'Repro capture' },
       ...(audio ? { audio: 'loopback' } : {}),
     })
+  })
+
+  ipcMain.handle('prefs:send-mode', (_event, mode: SendMode) => {
+    if (state.phase !== 'idle' || !['immediate', 'countdown', 'review'].includes(mode)) return
+    prefs.setSendMode(mode)
+    state.sendMode = mode
+    pushState()
+  })
+  ipcMain.handle('review:action', (_event, id: string, action: 'review' | 'send' | 'cancel') =>
+    finishReview(id, action))
+  ipcMain.handle('review:markers', (_event, id: string, markers: Marker[]) => {
+    const review = state.review
+    if (!review || review.take.id !== id || review.seconds !== null || !validMarkers(markers)) return
+    try {
+      review.take = outbox.finalizeTake(review.take, markers, review.take.durationMs)
+      state.error = null
+    } catch {
+      state.error = 'Could not save marker changes. Check available disk space.'
+    }
+    pushState()
   })
 
   ipcMain.handle('state:get', () => ({ ...state }))
@@ -567,6 +633,7 @@ function setupIPC(popover: BrowserWindow) {
     pendingDisplayId = null
     state.phase = 'finishing'
     pushState()
+    let saved: OfflineTake
     try {
       if (input.discard) {
         await outbox.discard(input.id)
@@ -578,16 +645,15 @@ function setupIPC(popover: BrowserWindow) {
       await outbox.finishStream(input.id)
       // Keep the exact workspace and repository chosen before capture, even if
       // the user has since switched projects in the library.
-      const saved = outbox.finalizeTake(take, input.markers, input.durationMs)
-      state.notes = ''
-      state.markers = []
-      await uploadTake(saved)
+      saved = outbox.finalizeTake(take, input.markers, input.durationMs)
     } catch (error) {
       await outbox.discard(input.id).catch(() => {})
       state.phase = 'idle'
       state.error = error instanceof Error ? error.message : 'Could not save recording.'
       pushState()
+      return
     }
+    return afterCapture(saved)
   })
 
   ipcMain.handle('capture:begin-android', async (_event, withMic: boolean) => {
@@ -664,6 +730,7 @@ function setupIPC(popover: BrowserWindow) {
     }
     state.phase = 'finishing'
     pushState()
+    let saved: OfflineTake
     if (active.micStream) {
       await new Promise<void>(done => {
         active.micStream!.once('finish', done)
@@ -679,16 +746,15 @@ function setupIPC(popover: BrowserWindow) {
         pushState()
         return
       }
-      const saved = outbox.finalizeTake(active.take, input.markers, input.durationMs)
-      state.notes = ''
-      state.markers = []
-      await uploadTake(saved)
+      saved = outbox.finalizeTake(active.take, input.markers, input.durationMs)
     } catch (error) {
       await outbox.discard(input.id).catch(() => {})
       state.phase = 'idle'
       state.error = error instanceof Error ? error.message : 'Android USB capture failed.'
       pushState()
+      return
     }
+    return afterCapture(saved)
   })
 
   ipcMain.handle('capture:telemetry', (_event, input: { elapsedSec?: number; markers?: Marker[]; error?: string | null }) => {
@@ -702,6 +768,7 @@ function setupIPC(popover: BrowserWindow) {
     if (state.phase !== 'idle') return
     const take = outbox.retryable(state.workspace).find(item => item.id === id)
     if (!take) return
+    if (state.sendMode !== 'immediate') return openReview(take)
     await uploadTake(take)
   })
 

@@ -20,7 +20,7 @@ import { CHUNK_SIZE, MAX_BYTES, type Device, type Repository, type Workspace } f
 import { assertPrivateMode, canonicalPath, winBaseEnv, writeNodeStub } from './helpers.ts'
 
 const exec = promisify(execFile)
-const meta = { title: 'Cart 🛒', notes: 'After adding two items.', markers: [{ atMs: 230, text: 'Count' }] }
+const meta = { title: 'Cart 🛒', notes: 'After adding two items.', markers: [{ atMs: 230, text: 'Count', x: 0.2, y: 1 }] }
 const encode = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64')
 const intent = { name: 'Test phone', project: 'General', destination: 'draft' }
 const draft = { project: 'General', destination: 'draft', apply: false, astra: false }
@@ -253,6 +253,8 @@ test('expired codes, invalid metadata, size violations and overlong videos canno
   const { phone, token } = await w.pair({ ...intent, destination: 'mcp' })
   const bytes = Buffer.from('short')
   for (const bad of ['', '***', 'AA==', encode({}), encode({ ...meta, project: 'Other' }), encode({ ...meta, share: true }),
+    encode({ ...meta, markers: [{ atMs: 0, text: '', x: .5 }] }),
+    encode({ ...meta, markers: [{ atMs: 0, text: '', x: 1.01, y: 0 }] }),
     encode({ ...meta, markers: [{ atMs: -1, text: 'bad' }] }), encode({ ...meta, title: 'x'.repeat(161) }), 'A'.repeat(8004)]) {
     const input = upload(randomUUID(), bytes, token, { 'X-Repro-Meta': bad })
     await send(phone, input.path, 400, input.options)

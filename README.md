@@ -32,6 +32,12 @@ Each project has its own recordings, saved Git checkout and **On stop** choice. 
 
 Use **New project** for a project without a checkout. To move an MCP recording, first choose **Return to drafts**. Replacing a checkout invalidates its old automatic destination and phone permissions. [Learn about repository access](docs/agent.md#saved-repositories).
 
+## Review before sending
+
+Mac, Windows and the browser give you five seconds after recording. Choose **Review** to stop the countdown, send immediately, or **Cancel** to keep the clip locally. You can change the default to **Always review** or **Send immediately**. New mobile installations start with review enabled. Existing mobile auto-send choices are preserved.
+
+Replay the clip and pause where the issue occurs. Add a timestamp marker or pin a spot in the video, then label it. The agent receives the time and position alongside any narration. Pins travel as metadata, so exporting the original video leaves the picture unchanged. Update the receiving workspace to 1.2.0 before sending pins.
+
 ## Recording surfaces
 
 | Surface | How it works |

@@ -43,10 +43,10 @@ For local pairing the pin is the 64-character lowercase SHA-256 hex digest of th
 | `GET /capture` | `Authorization: Bearer rc_…` | HTTP 200 with the same destination fields, excluding the token. Verify them before sending. |
 | `POST /capture/recordings/<UUID-v4>` | `Authorization: Bearer rc_…` | HTTP 202 with the stable server recording `id`, `project` and `destination`. Check processing and delivery in the workspace. |
 
-Stream raw MP4 bytes as `video/mp4` or `application/octet-stream`. The maximum body size is 1 GiB. Processing rejects clips over 30 minutes before delivery. Set `X-Repro-Meta` to standard padded base64 of UTF-8 JSON, limited to **8,000 encoded characters total**. A nonempty title is required (up to 160 characters). Notes (up to 8,000 characters) and up to 100 markers are optional. Each marker uses an integer from 0 to 1,800,000 milliseconds from the start and up to 500 characters of text.
+Stream raw MP4 bytes as `video/mp4` or `application/octet-stream`. The maximum body size is 1 GiB. Processing rejects clips over 30 minutes before delivery. Set `X-Repro-Meta` to standard padded base64 of UTF-8 JSON, limited to **8,000 encoded characters total**. A nonempty title is required (up to 160 characters). Notes (up to 8,000 characters) and up to 100 markers are optional. Each marker uses an integer from 0 to 1,800,000 milliseconds from the start and up to 500 characters of text. For a spatial pin, include both `x` and `y` as fractions from 0 to 1 measured from the left and top of the displayed video, excluding letterboxing. The timestamp applies to both video and narration. Update the receiving workspace to 1.2.0 or later before sending spatial pins.
 
 ```json
-{"title":"Cart count","notes":"Added two items","markers":[{"atMs":2250,"text":"Count still zero"}]}
+{"title":"Cart count","notes":"Added two items","markers":[{"atMs":2250,"text":"Count still zero","x":0.72,"y":0.15}]}
 ```
 
 ## Retries and limits

@@ -93,7 +93,7 @@ struct PairingView: View {
                         if model.automatic { Text(connection.target.impact).font(.subheadline) }
                     } footer: {
                         if model.automatic {
-                            Text("Return to Repro to send new recordings to \(connection.displayName). Imports and existing clips stay local.")
+                            Text("Return to Repro to send new recordings \(model.countdownEnabled ? "after 5 seconds" : "immediately") to \(connection.displayName). Imports and existing clips stay local.")
                         } else {
                             Text("Recordings stay on this iPhone until you send them.")
                         }
@@ -189,10 +189,25 @@ struct PairingView: View {
     }
 }
 
+private struct ReviewPlayer: UIViewControllerRepresentable {
+    let player: AVPlayer?
+    let placing: Bool
+
+    func makeUIViewController(context: Context) -> AVPlayerViewController {
+        AVPlayerViewController()
+    }
+
+    func updateUIViewController(_ controller: AVPlayerViewController, context: Context) {
+        if controller.player !== player { controller.player = player }
+        controller.showsPlaybackControls = !placing
+    }
+}
+
 struct RecordingDetails: View {
     @Environment(LibraryModel.self) private var model
     let id: UUID
     @State private var player: AVPlayer?
+    @State private var placing = false
     @State private var confirmDelete = false
     @State private var destinationID: UUID?
     @State private var sending: Connection?
@@ -209,18 +224,78 @@ struct RecordingDetails: View {
         })
     }
 
-    private func addMoment() {
+    private func addMoment(x: Double? = nil, y: Double? = nil) {
         guard var current = clip, let time = player?.currentTime().seconds, time.isFinite,
-              current.info.markers.count < Limits.markers else { return }
+              current.sentTo == nil, model.uploadID != id, current.info.markers.count < Limits.markers else { return }
         player?.pause()
         let ms = max(0, min(current.durationMs - 1, Int(time * 1000)))
-        current.info.markers.append(Marker(atMs: ms, text: ""))
+        current.info.markers.append(Marker(atMs: ms, text: "", x: x, y: y))
+        current.info.markers.sort { $0.atMs < $1.atMs }
         model.update(current)
+        placing = false
+    }
+
+    private func pinOverlay(_ clip: Clip) -> some View {
+        GeometryReader { proxy in
+            let rect = AVMakeRect(aspectRatio: CGSize(width: aspect, height: 1),
+                                  insideRect: CGRect(origin: .zero, size: proxy.size))
+            ZStack(alignment: .topLeading) {
+                if clip.info.markers.contains(where: { $0.x != nil }) {
+                    TimelineView(.periodic(from: .now, by: 0.1)) { _ in
+                        let time = (player?.currentTime().seconds ?? 0) * 1000
+                        ZStack {
+                            ForEach(Array(clip.info.markers.enumerated()), id: \.offset) { index, marker in
+                                if let x = marker.x, let y = marker.y, abs(time - Double(marker.atMs)) < 500 {
+                                    Text(String(index + 1)).font(.caption.bold()).foregroundStyle(.black)
+                                        .frame(width: 24, height: 24).background(Color.coral, in: Circle())
+                                        .overlay(Circle().stroke(.white, lineWidth: 2))
+                                        .position(x: rect.minX + x * rect.width, y: rect.minY + y * rect.height)
+                                }
+                            }
+                        }
+                    }
+                    .allowsHitTesting(false)
+                }
+                if placing {
+                    Color.clear.frame(width: rect.width, height: rect.height)
+                        .contentShape(Rectangle())
+                        .onTapGesture { point in
+                            guard rect.width > 0, rect.height > 0 else { return }
+                            addMoment(x: min(1, max(0, point.x / rect.width)), y: min(1, max(0, point.y / rect.height)))
+                        }
+                        .position(x: rect.midX, y: rect.midY)
+                }
+            }
+        }
+    }
+
+    @ViewBuilder private func markerControls(_ clip: Clip) -> some View {
+        if clip.sentTo == nil && model.uploadID != id {
+            if placing {
+                Text("Tap a spot in the video to pin this moment.").font(.subheadline)
+                HStack {
+                    Button("Time only") { addMoment() }
+                    Spacer()
+                    Button("Cancel", role: .cancel) { placing = false }
+                }
+            } else {
+                Button("Add marker", systemImage: "mappin.and.ellipse") {
+                    focused = false
+                    player?.pause()
+                    placing = true
+                }
+                .frame(minHeight: 44)
+                .disabled(player == nil || clip.info.markers.count >= Limits.markers)
+            }
+        }
     }
 
     private func marker(_ index: Int, value: Marker) -> some View {
         HStack {
+            Text(String(index + 1)).font(.caption.bold()).foregroundStyle(.black)
+                .frame(width: 24, height: 24).background(Color.coral, in: Circle())
             Button(clockText(value.atMs / 1000)) {
+                player?.pause()
                 player?.seek(to: CMTime(value: Int64(value.atMs), timescale: 1000),
                              toleranceBefore: .zero, toleranceAfter: .zero)
             }.font(.subheadline.monospacedDigit())
@@ -236,6 +311,7 @@ struct RecordingDetails: View {
                 }
             ), axis: .vertical)
             .focused($focused)
+            .disabled(model.uploadID == id || clip?.sentTo != nil)
             Button(role: .destructive) {
                 guard var current = clip, current.info.markers.indices.contains(index) else { return }
                 current.info.markers.remove(at: index)
@@ -243,6 +319,7 @@ struct RecordingDetails: View {
             } label: {
                 Image(systemName: "minus.circle").frame(width: 44, height: 44)
             }.accessibilityLabel("Remove moment")
+                .disabled(model.uploadID == id || clip?.sentTo != nil)
         }
         .font(.subheadline)
     }
@@ -312,10 +389,11 @@ struct RecordingDetails: View {
         ScrollView {
             if let clip, let url = model.library?.video(id) {
                 VStack(alignment: .leading, spacing: 18) {
-                    VideoPlayer(player: player)
+                    ReviewPlayer(player: player, placing: placing)
                         .aspectRatio(max(aspect, 0.78), contentMode: .fit)
                         .frame(maxWidth: .infinity)
                         .background(.black)
+                        .overlay { pinOverlay(clip) }
                         .clipShape(.rect(cornerRadius: 16))
                         .task(id: id) {
                             let asset = AVURLAsset(url: url)
@@ -323,27 +401,23 @@ struct RecordingDetails: View {
                             if let track = try? await asset.loadTracks(withMediaType: .video).first,
                                let size = try? await track.load(.naturalSize), let transform = try? await track.load(.preferredTransform) {
                                 let shown = size.applying(transform)
-                                if shown.height != 0 { aspect = abs(shown.width / shown.height) }
+                                if shown.height != 0 && shown.width != 0 { aspect = abs(shown.width / shown.height) }
                             }
                         }
+                    markerControls(clip)
+                    ForEach(Array(clip.info.markers.enumerated()), id: \.offset) { index, value in
+                        marker(index, value: value)
+                    }
                     VStack(alignment: .leading, spacing: 14) {
                         TextField("Recording title", text: field(\.title, limit: Limits.title), axis: .vertical)
                             .font(.title2.weight(.semibold)).focused($focused)
                         TextField("Add notes about the issue…", text: field(\.notes, limit: Limits.notes), axis: .vertical)
                             .lineLimit(3...8).focused($focused)
                             .padding(14).background(Color.panel, in: .rect(cornerRadius: 12))
-                        ForEach(Array(clip.info.markers.enumerated()), id: \.offset) { index, value in
-                            marker(index, value: value)
-                        }
-                        if clip.sentTo == nil {
-                            Button("Mark current moment", systemImage: "bookmark") { addMoment() }
-                                .font(.subheadline.weight(.medium))
-                                .disabled(player == nil || clip.info.markers.count >= Limits.markers)
-                        }
                     }
                     .disabled(model.uploadID == id || clip.sentTo != nil)
                     Divider()
-                    delivery(clip)
+                    delivery(clip).disabled(placing)
                     Button("Delete recording", systemImage: "trash", role: .destructive) {
                         confirmDelete = true
                     }.disabled(model.uploadID == id).padding(.vertical)

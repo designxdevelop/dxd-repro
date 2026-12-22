@@ -1,6 +1,6 @@
 # Repro for Android
 
-This native Kotlin app records a screen or a supported app window, with optional microphone narration. You can capture, review, annotate, export and share recordings without an account or server. The default is **Save on device**.
+This native Kotlin app records a screen or a supported app window, with optional microphone narration. You can capture, review, annotate, export and share recordings without an account or server. The default is **Always review**.
 
 ## Build and test
 
@@ -67,7 +67,7 @@ The release package is `com.designxdevelop.repro`. It can coexist with `dev.repr
 2. Tap **Start recording**. Allow notifications to get **Stop** and **Add marker** in the notification shade. Android asks for screen sharing consent for each recording.
 3. Choose a single app if Android offers it, or share the whole screen and switch apps. Avoid showing private information. Protected windows may appear blank. Rotation can add letterboxing.
 4. Tap **Add marker** to flag a moment. Use the notification, Android’s sharing control or **Stop recording** in Repro to finish. Clips are limited to 30 minutes or 1 GiB.
-5. Open a recording to play it, jump to a marker, rename it, add notes, export an MP4 with the system file picker or share through Android. Notes and markers are sent as metadata to Repro. A standalone MP4 contains the recorded picture and optional audio.
+5. Open a recording to play it, jump to a marker, rename it, add notes, export an MP4 with the system file picker or share through Android. During review, tap **Add marker** to pause playback. Tap a spot on the video to pin it or keep just the timestamp. Add an optional note beside the marker. Notes and markers are sent as metadata to Repro. A standalone MP4 contains the recorded picture and optional audio.
 
 The library is private to this app and excluded from backups. Clearing app data or uninstalling removes local recordings. Deleting a local recording leaves already shared, sent and exported copies alone.
 
@@ -78,7 +78,7 @@ If Android closes Repro after the MP4 is finalized but before it appears in the 
 1. In the Repro workspace, open **Devices**. Choose a project and destination and create a pairing code. For direct pairing, put the phone and the computer on the same private network. The phone's Help dialog links to the [mobile privacy policy](https://designxdevelop.com/repro/privacy/).
 2. Scan the code with the phone’s camera and open it in Repro. You can also use **Copy pairing link** on the computer and paste it under **Pair workspace** on your phone. Keep this short-lived link private. Check the workspace address before approving.
 3. Tap the workspace name at the top of Repro to choose a default or **Pair another workspace**. You can keep several projects and actions on the same server. Each new pairing becomes the default. Pairing or switching defaults turns off automatic sending.
-4. Open a recording and tap **Send to** to choose a workspace for that recording only. Confirm the project, action and server. To send every new recording to the default workspace instead, choose its action under **On stop** and confirm. Select **Save on device** to turn this off. A Codex destination starts the CLI in the paired repository. The confirmation identifies read-only review, local edits and optional cloud processing, including selected frames and audio for Astra.
+4. Open a recording and tap **Send to** to choose a workspace for that recording only. Confirm the project, action and server. Under **On stop**, choose **Send immediately** or **5-second countdown** and confirm the default workspace. The countdown starts when Repro is visible. **Review** stops the timer, **Send now** skips the wait, and **Cancel** keeps the clip in your library. Leaving the app during the countdown also keeps the recording local. Select **Always review** to turn this off. A Codex destination starts the CLI in the paired repository. The confirmation identifies read-only review, local edits and optional cloud processing, including selected frames and audio for Astra.
 5. To disconnect one workspace, tap the workspace name at the top of Repro and use the trash icon beside the pairing. Other pairings and local recordings stay saved. To invalidate the server-side credential, revoke the device in that workspace.
 
 The app checks the project, destination, edit permission and Astra setting before sending. It streams the MP4 without holding the whole file in memory and keeps a local copy. If the network drops, reopen the recording to retry. Repro remembers the original pairing and upload ID even after you switch defaults, so the server can return the original receipt. If you disconnect that pairing, choose a destination explicitly. Check the previous workspace before confirming a different pairing. Sending again with another credential can create a second recording or start another run. Local edits after a successful send do not update the remote copy.
@@ -92,6 +92,6 @@ The app checks the project, destination, edit permission and Astra setting befor
 
 ## Device checks
 
-Use a test workspace and a harmless test app. Verify that denying capture starts nothing, the timer and Stop control stay in sync after choosing a single app, a marker seeks correctly after stopping, and playback works after closing and reopening Repro. Repeat with microphone consent granted and denied, and with Android’s system Stop control. Try a manual draft upload, a failed transfer while offline and a retry. Choose **Save on device** again after testing automatic delivery.
+Use a test workspace and a harmless test app. Verify that denying capture starts nothing, the timer and Stop control stay in sync after choosing a single app, a marker seeks correctly after stopping, and playback works after closing and reopening Repro. Repeat with microphone consent granted and denied, and with Android’s system Stop control. Try a manual draft upload, a failed transfer while offline and a retry. Choose **Always review** again after testing automatic delivery.
 
 Pair two test projects on the same server. Check that choosing one for a recording leaves the other as the default. Interrupt an upload, change the default and reopen the recording. Verify that **Retry upload** still targets the first pairing. Disconnect that pairing and confirm that choosing another shows a duplicate-upload warning. Cancel the send and verify the other workspace remains available.

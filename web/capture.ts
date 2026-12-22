@@ -1,8 +1,9 @@
 import { MAX_BYTES, MAX_DURATION_MS, MAX_MARKERS, type TimedText } from '../shared/types.ts'
 import { titleFor } from './api.ts'
-import type { Delivery, Upload } from './uploads.ts'
+import type { Delivery, Upload, Fields } from './uploads.ts'
 
 export type CapturePreferences = {
+  after?: 'review' | 'countdown' | 'immediate'
   mic: boolean
   device: string
   surface: 'browser' | 'monitor' | 'window'
@@ -13,7 +14,7 @@ export type CaptureState = 'recording' | 'paused' | 'stopping'
 
 type Hooks = {
   update: () => void
-  done: () => void
+  done: (fields?: Fields) => void
   warn: (message: string) => void
 }
 
@@ -60,7 +61,9 @@ export class Capture {
     readonly delivery: Delivery,
     readonly upload: Upload,
     private hooks: Hooks,
-  ) {}
+  ) {
+    upload.defer = preferences.after !== 'immediate'
+  }
 
   async start() {
     if (!captureSupported()) throw new Error('Use a desktop browser with screen sharing, or upload an existing video.')
@@ -225,7 +228,9 @@ export class Capture {
       void this.upload.discard()
     } else {
       const delivery = this.failed ? { project: this.delivery.project, share: false } : this.delivery
-      this.upload.finish({ ...delivery, source: 'screen', title: titleFor(), notes: '', markers: this.markers })
+      const fields = { ...delivery, source: 'screen' as const, title: titleFor(), notes: '', markers: this.markers }
+      if (this.upload.defer) return this.hooks.done(fields)
+      this.upload.finish(fields)
     }
     this.hooks.done()
   }
