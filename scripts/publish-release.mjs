@@ -80,14 +80,16 @@ async function publish(version, source, names) {
 
 if (import.meta.main) {
   const { version } = JSON.parse(readFileSync('package.json'))
-  if (process.env.REPRO_RELEASE_TAG !== 'v' + version) throw new Error('Expected a matching version tag')
+  const tag = process.env.REPRO_RELEASE_TAG
+  const desktop = tag === 'v' + version + '-desktop'
+  if (!desktop && tag !== 'v' + version) throw new Error('Expected a matching version tag')
   const source = `repro-${version}-source.zip`
-  const names = Object.values(filenames(version))
+  const names = Object.values(filenames(version, desktop))
   for (const name of names) if (!statSync(file(name)).size) throw new Error('Empty artifact ' + name)
   validateFeeds(version, name => readFileSync(file(name)), process.env.SPARKLE_PUBLIC_KEY)
   if (process.argv[2] === 'prepare') {
-    execFileSync('git', ['archive', '--format=zip', '--prefix=Repro/', '--output=' + file(source), 'refs/tags/v' + version])
-    prepareSite('site', dir, version)
+    execFileSync('git', ['archive', '--format=zip', '--prefix=Repro/', '--output=' + file(source), 'refs/tags/' + tag])
+    prepareSite('site', dir, version, desktop)
   } else if (process.argv[2] === 'publish') {
     await publish(version, source, names)
   } else throw new Error('Expected prepare or publish')

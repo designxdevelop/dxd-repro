@@ -8,6 +8,8 @@ npm run release -- 0.1.5
 
 Append `--dry-run` to check the proposed version, manifests, branch, remote and tag without writing anything. The real command bumps the root and Windows manifests and lockfiles, updates Android's version name and increments its version code, commits those files and atomically pushes main and the annotated tag. It returns after Git accepts the push. Follow [Release Repro](https://github.com/designxdevelop/dxd-repro/actions/workflows/release.yml) for the publishing result.
 
+Use `npm run release -- 0.1.6 --desktop` with the next available version to ship only Mac and Windows. The tag has a `-desktop` suffix. Both desktop apps and their update feeds use the numeric version. The source ZIP follows that tag. Android’s version and the mobile and standalone Web downloads stay unchanged. Use a higher version for the next release of either kind.
+
 A push to main runs tests. A matching stable `v*` tag on main starts the release. No GitHub Release entry is needed. The workflow checks configuration before building, signs the Windows installer and Android APK, signs and notarizes the Apple silicon Mac app, and builds Web and iOS Simulator ZIPs. The Simulator build prefers Xcode 27 and can use the runner’s default SDK for the simulator-only import path. It cannot be installed on an iPhone.
 
 ## One-time setup

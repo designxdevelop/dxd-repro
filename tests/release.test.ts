@@ -68,6 +68,24 @@ test('dry run leaves files and refs unchanged, release pushes a matching commit 
   assert.equal(git('status', '--porcelain'), '')
 })
 
+test('desktop releases tag both desktop apps together without advancing Android', (t) => {
+  const { git, run, read, origin } = fixture(t)
+  const before = read(gradle)
+  const preview = run('0.1.6', '--desktop', '--dry-run')
+  assert.equal(preview.status, 0, preview.stderr)
+  assert.match(preview.stdout, /v0\.1\.6-desktop/)
+  assert.doesNotMatch(preview.stdout, /gradle/)
+  const release = run('0.1.6', '--desktop')
+  assert.equal(release.status, 0, release.stderr)
+  assert.equal(git('-C', origin, 'rev-parse', 'v0.1.6-desktop^{commit}'), git('rev-parse', 'HEAD'))
+  assert.equal(read(gradle), before)
+  for (const path of packages) assert.equal(JSON.parse(read(path)).version, '0.1.6')
+  git('-C', origin, 'tag', 'v0.1.7')
+  git('tag', 'v0.1.8-desktop')
+  assert.match(run('0.1.7', '--desktop').stderr, /already exists/)
+  assert.match(run('0.1.8').stderr, /already exists/)
+})
+
 test('preflight rejects unsafe releases before writing', (t) => {
   const { cwd, git, run, initial, origin } = fixture(t)
   for (const version of ['0.1.4', '0.1.3', '0.01.5', '0.1.5-beta', '0.1000.0', '0.1.1000']) {

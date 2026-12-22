@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { existsSync, realpath as fsRealpath } from 'node:fs'
 import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { test } from 'node:test'
@@ -11,10 +12,28 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
 
 const realpath = promisify(fsRealpath.native)
+const resources = resolve(process.env.REPRO_WIN_RESOURCES || 'artifacts/windows/win-unpacked/resources')
 
-test('Windows packaged bundle verifies LGPL FFmpeg, runs server, and hands off a recording',
-  { skip: process.platform !== 'win32', timeout: 120_000 }, async t => {
-    const resources = resolve(process.env.REPRO_WIN_RESOURCES || 'artifacts/windows/win-unpacked/resources')
+test('Windows app.asar contains the built Electron entry, preloads and recorder assets',
+  { skip: process.platform !== 'win32' && !process.env.REPRO_WIN_RESOURCES }, async () => {
+    const require = createRequire(new URL('../windows/package.json', import.meta.url))
+    const { extractFile, statFile } = require('@electron/asar')
+    const archive = join(resources, 'app.asar')
+    const manifest = JSON.parse(extractFile(archive, 'package.json').toString())
+    assert.equal(manifest.main, 'dist/main.cjs')
+    for (const file of [
+      'main.cjs', 'preload.cjs', 'workspace-preload.cjs', 'popover.html', 'popover.js', 'popover.css',
+      'tray-idle-16.png', 'tray-idle-32.png', 'tray-active-16.png', 'tray-active-32.png',
+    ]) {
+      const entry = join('dist', file)
+      const info = statFile(archive, entry, false)
+      assert.ok(!info.unpacked && !info.link && info.size > 0, 'Expected a packed file: ' + entry)
+      assert.deepEqual(extractFile(archive, entry), await readFile(join('windows', entry)), 'Changed in app.asar: ' + entry)
+    }
+  })
+
+test('Windows bundle verifies LGPL FFmpeg, direct handoff and sending a draft to a different workspace',
+  { skip: process.platform !== 'win32', timeout: 240_000 }, async t => {
     const helpers = join(resources, 'helpers')
     const workspace = join(resources, 'workspace')
     const licenses = join(resources, 'Licenses')
@@ -59,6 +78,7 @@ test('Windows packaged bundle verifies LGPL FFmpeg, runs server, and hands off a
 
     const base = await realpath(await mkdtemp(join(tmpdir(), 'repro-win-smoke-')))
     const repo = join(base, 'Storefront')
+    const batch = ['Dashboard', 'Checkout API'].map(project => ({ project, repo: join(base, project) }))
     const dataDir = join(base, 'data')
     const standInJs = join(base, 'codex-stub.cjs')
     const standInCmd = join(base, 'codex-stub.cmd')
@@ -75,11 +95,13 @@ test('Windows packaged bundle verifies LGPL FFmpeg, runs server, and hands off a
       await rm(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
     })
 
-    await mkdir(repo, { recursive: true })
-    execFileSync('git', ['init', '-q', repo], { cwd: base, windowsHide: true })
+    for (const folder of [repo, ...batch.map(item => item.repo)]) {
+      await mkdir(folder)
+      execFileSync('git', ['init', '-q', folder], { cwd: base, windowsHide: true })
+    }
     await writeFile(standInJs, `
       const fs = require('node:fs');
-      fs.writeFileSync(${JSON.stringify(promptLog)}, fs.readFileSync(0, 'utf8'));
+      fs.writeFileSync(${JSON.stringify(promptLog)}, JSON.stringify({ cwd: process.cwd(), prompt: fs.readFileSync(0, 'utf8') }));
       console.log('Windows fixture reviewed.');
     `, 'utf8')
     await writeFile(standInCmd, `@echo off\r\n"${nodeExe}" "${standInJs}" %*\r\n`, 'utf8')
@@ -135,33 +157,53 @@ test('Windows packaged bundle verifies LGPL FFmpeg, runs server, and hands off a
 
     const binding = await api('repositories', 'POST', { project: 'General', repo, apply: false, astra: false })
     const mp4 = await readFile(join(workspace, 'dist/example.mp4'))
-    const id = randomUUID()
-    assert.equal((await api('uploads/' + id + '?offset=0', 'PUT', mp4)).offset, mp4.length)
-    await api('uploads/' + id + '/complete', 'POST', {
-      project: 'General',
-      title: 'Windows smoke check',
-      notes: 'Inspect cart total',
-      markers: [{ atMs: 1200, text: 'Click +' }],
-      source: 'screen',
-      bytes: mp4.length,
-      share: false,
-      repositoryId: binding.id,
-    })
-
-    let item
-    for (let i = 0; i < 120; i++) {
-      item = (await api('workspace')).recordings.find(row => row.id === id)
-      assert.ok(item?.status !== 'failed' && item?.run?.state !== 'failed', 'Processing or agent failed')
-      if (item?.run?.state === 'review') break
-      await delay(250)
+    async function upload(project, repositoryId) {
+      const id = randomUUID()
+      assert.equal((await api('uploads/' + id + '?offset=0', 'PUT', mp4)).offset, mp4.length)
+      await api('uploads/' + id + '/complete', 'POST', {
+        project, title: 'Windows smoke check', notes: 'Inspect cart total',
+        markers: [{ atMs: 1200, text: 'Click +' }], source: 'screen', bytes: mp4.length, share: false, repositoryId,
+      })
+      return id
     }
-    assert.equal(item?.run?.state, 'review')
+
+    async function waitFor(id, state) {
+      for (let i = 0; i < 240; i++) {
+        const item = (await api('workspace')).recordings.find(row => row.id === id)
+        assert.ok(item?.status !== 'failed' && item?.run?.state !== 'failed', 'Processing or agent failed')
+        if (item && (state === 'draft' ? item.status === 'draft' : item.run?.state === 'review')) return item
+        await delay(250)
+      }
+      assert.fail('Timed out waiting for ' + state)
+    }
+
+    const id = await upload('General', binding.id)
+    const item = await waitFor(id, 'review')
     assert.equal(item?.reply, 'Windows fixture reviewed.')
 
     const handoff = await api('recordings/' + id + '/handoff')
     assert.ok(existsSync(handoff.videoPath))
     assert.ok(handoff.framePaths.length > 0 && handoff.framePaths.every(p => existsSync(p)))
-    assert.match(await readFile(promptLog, 'utf8'), /Inspect cart total/)
+    assert.match(JSON.parse(await readFile(promptLog, 'utf8')).prompt, /Inspect cart total/)
+
+    const [first, target] = await api('repositories/batch', 'POST', batch)
+    assert.notEqual(first.id, target.id)
+    assert.deepEqual([first, target].map(({ project, apply }) => ({ project, apply })),
+      batch.map(({ project }) => ({ project, apply: false })))
+    const draftId = await upload(first.project)
+    const draft = await waitFor(draftId, 'draft')
+    assert.ok(!draft.run)
+    const metadata = { project: target.project, title: draft.title, notes: 'Review the discount', markers: draft.markers }
+    await api('recordings/' + draftId + '/agent', 'POST', {
+      repositoryId: target.id, edits: { expectedUpdatedAt: draft.updatedAt, metadata },
+    })
+    const sent = await waitFor(draftId, 'review')
+    assert.equal(sent.project, target.project)
+    assert.equal(sent.run.repositoryId, target.id)
+    assert.equal(sent.run.apply, false)
+    const trace = JSON.parse(await readFile(promptLog, 'utf8'))
+    assert.equal(await realpath(trace.cwd), await realpath(batch[1].repo))
+    assert.match(trace.prompt, /Review the discount/)
 
     // Verify closing stdin cleanly shuts down the --managed Windows server process.
     const exited = once(host, 'exit')

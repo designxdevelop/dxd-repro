@@ -17,7 +17,7 @@ function buildNumber(version) {
   return number
 }
 
-function releaseFiles(version) {
+function releaseFiles(version, desktop) {
   const files = new Map()
   const current = JSON.parse(read('package.json')).version
   if (buildNumber(version) <= buildNumber(current)) throw new Error(`Version must be higher than ${current}.`)
@@ -33,6 +33,7 @@ function releaseFiles(version) {
     files.set(path, JSON.stringify(pkg, null, 2) + '\n')
   }
 
+  if (desktop) return files
   const gradle = 'android/app/build.gradle.kts'
   const source = read(gradle)
   const code = /^(\s*versionCode = )(\d+)$/m
@@ -46,17 +47,22 @@ function releaseFiles(version) {
 }
 
 function main() {
-  const { values, positionals } = parseArgs({ options: { 'dry-run': { type: 'boolean' } }, allowPositionals: true })
-  if (positionals.length !== 1) throw new Error('Usage: npm run release -- MAJOR.MINOR.PATCH [--dry-run]')
+  const { values, positionals } = parseArgs({
+    options: { 'dry-run': { type: 'boolean' }, desktop: { type: 'boolean' } }, allowPositionals: true,
+  })
+  if (positionals.length !== 1) throw new Error('Usage: npm run release -- MAJOR.MINOR.PATCH [--desktop] [--dry-run]')
   const [version] = positionals
-  const tag = `v${version}`
-  const files = releaseFiles(version)
+  const tags = [`v${version}`, `v${version}-desktop`]
+  const tag = values.desktop ? tags[1] : tags[0]
+  const files = releaseFiles(version, values.desktop)
   if (git('branch', '--show-current') !== 'main') throw new Error('Switch to main before releasing.')
   if (git('status', '--porcelain', '--untracked-files=normal')) throw new Error('Release requires a clean working tree.')
-  const remote = git('ls-remote', '--refs', 'origin', 'refs/heads/main', `refs/tags/${tag}`).split('\n')
+  const remote = git('ls-remote', '--refs', 'origin', 'refs/heads/main', ...tags.map(name => 'refs/tags/' + name)).split('\n')
   if (!remote.includes(`${git('rev-parse', 'HEAD')}\trefs/heads/main`)) throw new Error('HEAD must match origin/main.')
-  if (git('tag', '--list', tag) || remote.some((ref) => ref.endsWith(`\trefs/tags/${tag}`))) {
-    throw new Error(`Tag ${tag} already exists.`)
+  for (const name of tags) {
+    if (git('tag', '--list', name) || remote.some(ref => ref.endsWith(`\trefs/tags/${name}`))) {
+      throw new Error(`Tag ${name} already exists.`)
+    }
   }
 
   const push = ['push', '--atomic', '--no-follow-tags', 'origin', 'refs/heads/main', `refs/tags/${tag}`]

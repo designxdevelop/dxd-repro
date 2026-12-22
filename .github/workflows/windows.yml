@@ -130,10 +130,28 @@ jobs:
         run: |
           $installer = Get-ChildItem -Path "artifacts/windows" -Filter "Repro-Setup-*.exe" | Select-Object -First 1 -ExpandProperty FullName
           $zip = Get-ChildItem -Path "artifacts/windows" -Filter "Repro-*-Windows-x64.zip" | Select-Object -First 1 -ExpandProperty FullName
-          foreach ($bin in @("artifacts/windows/win-unpacked/Repro.exe", $installer)) {
-            $sig = Get-AuthenticodeSignature $bin
+          $signers = foreach ($bin in @("artifacts/windows/win-unpacked/Repro.exe", $installer)) {
+            $sig = Get-AuthenticodeSignature -LiteralPath $bin
             if ($sig.Status -ne "Valid") { throw "Invalid signature on $bin : $($sig.StatusMessage)" }
+            $sig.SignerCertificate.Subject
           }
+          # Use electron-updater's DN parser and match every pinned field, regardless of ordering or quotes.
+          $env:REPRO_WINDOWS_SIGNERS = ConvertTo-Json -InputObject $signers -Compress
+          @'
+          const assert = require('node:assert/strict')
+          const fromWindows = require('node:module').createRequire(require.resolve('./windows/package.json'))
+          const { parseDn } = fromWindows('builder-util-runtime')
+          const config = fromWindows('js-yaml').load(require('node:fs').readFileSync('windows/app-update.yml', 'utf8'))
+          const pins = [config.publisherName].flat().map(parseDn)
+          const signers = JSON.parse(process.env.REPRO_WINDOWS_SIGNERS)
+          assert.equal(signers.length, 2)
+          for (const signer of signers) {
+            const subject = parseDn(signer)
+            assert.ok(pins.some(pin => pin.get('CN') && pin.get('O') &&
+              [...pin].every(([key, value]) => subject.get(key) === value)), 'Unexpected Windows publisher: ' + signer)
+          }
+          '@ | node --input-type=commonjs -
+          if ($LASTEXITCODE -ne 0) { throw "Windows publisher does not match app-update.yml" }
           # Signatures change the bytes. Generate the updater feed only after signing.
           $version = (Get-Content windows/package.json -Raw | ConvertFrom-Json).version
           $file = Get-Item $installer

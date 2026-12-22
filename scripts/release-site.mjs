@@ -4,12 +4,15 @@ import { createHash } from 'node:crypto'
 
 export const sha256 = file => createHash('sha256').update(readFileSync(file)).digest('hex')
 
-export function filenames(version) {
+export function filenames(version, desktop = false) {
   if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error('Invalid release version')
-  return {
+  const apps = {
     mac: `Repro-${version}-macOS-arm64.zip`,
     windows: `Repro-Setup-${version}-x64.exe`,
     portable: `Repro-${version}-Windows-x64.zip`,
+  }
+  return desktop ? apps : {
+    ...apps,
     android: `Repro-${version}-Android.apk`,
     ios: `Repro-${version}-iOS-Simulator.zip`,
     web: `Repro-${version}-Web.zip`,
@@ -17,8 +20,8 @@ export function filenames(version) {
 }
 
 // Keep earlier immutable downloads available. Fail if the site layout has changed.
-export function prepareSite(site, dir, version) {
-  const files = filenames(version)
+export function prepareSite(site, dir, version, desktop = false) {
+  const files = filenames(version, desktop)
   const source = `repro-${version}-source.zip`
   const read = path => readFileSync(join(site, path), 'utf8')
   const write = (path, data) => writeFileSync(join(site, path), data)
@@ -32,15 +35,23 @@ export function prepareSite(site, dir, version) {
   data = replace(data, /version: '[\d.]+'/, `version: '${version}'`)
   data = replace(data, /source: '\/repro\/repro-[\d.]+-source.zip'/, `source: '/repro/${source}'`)
   data = replace(data, /digest: '[a-f0-9]{64}'/, `digest: '${sha256(join(dir, source))}'`)
-  data = data.replace(/prebuilt [\d.]+ Web bundle/, `prebuilt ${version} Web bundle`)
+  if (!desktop) data = data.replace(/prebuilt [\d.]+ Web bundle/, `prebuilt ${version} Web bundle`)
+  data = data
     .replace(/Install v[\d.]+ once/, 'Install the Windows app once')
     .replace('move it to Applications. To build', 'move it to Applications. Repro checks for updates automatically. To build')
+    .replace('Run Repro from the system tray to open the local recorder in your browser, connect a Git repo for Codex, or copy MCP config.',
+      'Choose Open Repro from the tray to browse recordings and sessions. Add your Git folders once and choose a workspace before recording.')
   write('src/data/repro.ts', data)
   let page = read('src/pages/repro.astro')
   for (const [key, variable, label] of [
     ['mac', 'macApp', 'Mac app'], ['windows', 'windowsApp', 'Windows app'],
     ['web', 'webBundle', 'Web bundle'], ['android', 'androidApk', 'Android app'], ['source', null, 'Source code'],
   ]) {
+    if (desktop && (key === 'android' || key === 'web')) {
+      // Preserve each earlier build's own label when the page version changes.
+      page = page.replace(label + ' <span>v{repro.version}', label + ' <span>v' + previous)
+      continue
+    }
     const name = files[key] ?? source
     if (variable) {
       const prefix = 'const ' + variable + ' = reproDownloadPath + '
