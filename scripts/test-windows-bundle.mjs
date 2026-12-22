@@ -16,7 +16,7 @@ const resources = resolve(process.env.REPRO_WIN_RESOURCES || 'artifacts/windows/
 
 // Only run this on a clean Windows runner. A developer's PC may already
 // have a recorder and a real library listening on the desktop port.
-test('Open Repro shows the packaged workspace and restores a video after Ctrl+W',
+test('Open Repro shows the packaged workspace and restores a video after closing',
   { skip: process.platform !== 'win32' || process.env.GITHUB_ACTIONS !== 'true', timeout: 120_000 }, async t => {
     const { _electron } = await import('playwright')
     const base = await mkdtemp(join(tmpdir(), 'repro-windows-ui-'))
@@ -43,7 +43,9 @@ test('Open Repro shows the packaged workspace and restores a video after Ctrl+W'
     assert.equal(new URL(library.url()).pathname, '/recordings/example')
     assert.equal(await library.evaluate(() => typeof window.reproChooseFolders), 'function')
     const win = await app.browserWindow(library)
-    await library.keyboard.press('Control+w')
+    // Exercise the native close button. CDP keys go straight to the page
+    // and may bypass Electron's main-process keyboard shortcuts.
+    await win.evaluate(window => window.close())
     for (let i = 0; i < 100 && await win.evaluate(window => window.isVisible()); i++) await delay(50)
     assert.equal(await win.evaluate(window => window.isVisible()), false)
     // A second launch brings up the existing tray controls.
