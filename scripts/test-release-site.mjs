@@ -26,18 +26,22 @@ Android app <span>v{repro.version} · APK · 6.3 MB</span>
 Source code <span>v{repro.version} · ZIP · 1.6 MB</span>`)
   write(releases, "export const reproReleases = ['Repro-0.1.5-Android.apk', 'appcast.xml']")
   for (const path of ['worker.ts', 'worker.test.ts', 'public/_headers']) write(path, "'appcast.xml'")
-  for (const version of ['0.1.6', '0.1.6', '0.1.7', '0.1.8']) {
-    const desktop = version !== '0.1.8'
+  for (const version of ['0.1.6', '0.1.6', '0.1.7', '0.1.8', '0.1.9', '0.1.10']) {
+    if (version === '0.1.9') {
+      write(page, read(page).split('\n').filter(line => !/webBundle|Web bundle|Source code/.test(line)).join('\n'))
+    }
+    const appsOnly = ['0.1.9', '0.1.10'].includes(version)
+    const desktop = !['0.1.8', '0.1.10'].includes(version)
     const names = Object.values(filenames(version, desktop))
     assert.equal(names.length, desktop ? 3 : 6)
     const source = 'repro-' + version + '-source.zip'
     for (const name of [...names, source]) writeFileSync(join(dir, name), name)
     prepareSite(root, dir, version, desktop)
-    const standalone = desktop ? '0.1.5' : version
+    const standalone = desktop ? (appsOnly ? '0.1.8' : '0.1.5') : version
     assert.ok(read(data).includes('prebuilt ' + standalone + ' Web bundle'))
     assert.ok(read(page).includes('Repro-' + standalone + '-Android.apk'))
-    assert.ok(read(page).includes('Repro-' + standalone + '-Web.zip'))
-    assert.ok(read(page).includes('Web bundle <span>v' + (desktop ? standalone : '{repro.version}')))
+    assert.equal(read(page).includes('Repro-' + standalone + '-Web.zip'), !appsOnly)
+    assert.equal(read(page).includes('Web bundle <span>v' + (desktop ? standalone : '{repro.version}')), !appsOnly)
     assert.ok(read(page).includes('Android app <span>v' + (desktop ? standalone : '{repro.version}')))
     for (const name of names) assert.equal(read(releases).split(name).length, 2)
     assert.ok(read(page).includes('Repro-Setup-' + version + '-x64.exe'))

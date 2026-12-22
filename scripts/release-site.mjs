@@ -47,6 +47,9 @@ export function prepareSite(site, dir, version, desktop = false) {
     ['mac', 'macApp', 'Mac app'], ['windows', 'windowsApp', 'Windows app'],
     ['web', 'webBundle', 'Web bundle'], ['android', 'androidApk', 'Android app'], ['source', null, 'Source code'],
   ]) {
+    // The app-only download page still publishes the archives for existing URLs.
+    if (key === 'web' && !page.includes('const webBundle =')) continue
+    if (key === 'source' && !page.includes('Source code <span>')) continue
     if (desktop && (key === 'android' || key === 'web')) {
       // Preserve each earlier build's own label when the page version changes.
       page = page.replace(label + ' <span>v{repro.version}', label + ' <span>v' + previous)
