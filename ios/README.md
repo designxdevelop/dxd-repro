@@ -20,7 +20,11 @@ Use Xcode 27 or later on a Mac, with the repository checked out in full. Open [R
 
 From the repository root, run `node scripts/build-ios-store.mjs --check` to build and inspect an unsigned iPhone archive. The script sets `com.designxdevelop.repro`, `com.designxdevelop.repro.broadcast` and `group.com.designxdevelop.repro` for this build only. It checks both targets and removes the temporary archive.
 
-For a signed export, configure Xcode with the team's signing certificates and provisioning profiles for both identifiers and the shared App Group. Set `REPRO_IOS_TEAM_ID` in your environment. The app and extension inherit the public version from the shared release. Use the build number in `Config/Repro.xcconfig` or a higher unused number for a retry.
+For a signed archive, configure Xcode with the team's signing certificates and provisioning profiles for both identifiers and the shared App Group. Set `REPRO_IOS_TEAM_ID` in your environment. The app and extension inherit the public version and build number from the shared release.
+
+Run `npm run ios:store -- --archive-only` to keep a verified Xcode archive in `artifacts/store/ios/<version>-<build>/`. Open it in Xcode Organizer for distribution signing and upload when ready. This also works on a Mac with only development signing credentials.
+
+For a local App Store IPA export, use the distribution certificate and the build number in `Config/Repro.xcconfig` or a higher unused number for a retry.
 
 ```sh
 node scripts/build-ios-store.mjs --build 2

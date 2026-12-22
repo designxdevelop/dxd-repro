@@ -7,11 +7,13 @@ import { parseArgs } from 'node:util'
 
 const id = 'com.designxdevelop.repro'
 const group = 'group.' + id
-const usage = `Usage: node scripts/build-ios-store.mjs --check | --build N [--version X.Y.Z]
+const usage = `Usage: node scripts/build-ios-store.mjs --check | --archive-only [--build N] | --build N [--version X.Y.Z]
 --check builds and verifies an unsigned device archive without a signing team.
+--archive-only saves a signed Xcode archive for later distribution using the shared version and build.
 Export requires REPRO_IOS_TEAM_ID and local Xcode signing assets. See ios/README.md.`
 const { values } = parseArgs({ options: {
   check: { type: 'boolean' }, build: { type: 'string' }, version: { type: 'string' },
+  'archive-only': { type: 'boolean' },
   help: { type: 'boolean', short: 'h' },
 } })
 if (values.help) { console.log(usage); process.exit(0) }
@@ -20,7 +22,9 @@ process.chdir(resolve(import.meta.dirname, '..'))
 const { version } = JSON.parse(readFileSync('package.json', 'utf8'))
 const config = readFileSync('ios/Config/Repro.xcconfig', 'utf8')
 const projectBuild = config.match(/^CURRENT_PROJECT_VERSION = (\d+)$/m)?.[1]
-const build = values.build ?? (values.check ? projectBuild : '')
+const archiveOnly = values['archive-only']
+assert.ok(!(archiveOnly && values.check), usage)
+const build = values.build ?? (values.check || archiveOnly ? projectBuild : '')
 assert.equal(process.platform, 'darwin', 'Run on a Mac with Xcode 27 or later.')
 assert.ok(/^[1-9]\d*$/.test(build), usage)
 assert.equal(config.match(/^MARKETING_VERSION = (.+)$/m)?.[1], version, 'iPhone and Repro versions must match.')
@@ -33,8 +37,8 @@ const env = {
   DEVELOPER_DIR: process.env.DEVELOPER_DIR,
 }
 const xcode = args => execFileSync('xcodebuild', args, { env, stdio: 'inherit' })
-const plist = (path, input) =>
-  JSON.parse(execFileSync('plutil', ['-convert', 'json', '-o', '-', path], { env, input, encoding: 'utf8' }))
+const plist = path =>
+  JSON.parse(execFileSync('plutil', ['-convert', 'json', '-o', '-', path], { env, encoding: 'utf8' }))
 
 function verify(app, exported = false) {
   const extension = join(app, 'PlugIns/ReproBroadcast.appex')
@@ -47,12 +51,13 @@ function verify(app, exported = false) {
     assert.equal(info.CFBundleVersion, build)
     assert.equal(info.CFBundleShortVersionString, version)
     assert.equal(info.ReproAppGroup, group)
-    if (!exported) continue
+    if (values.check) continue
     execFileSync('codesign', ['--verify', '--strict', bundle], { env })
-    const entitlements = plist('-', execFileSync('codesign', ['-d', '--entitlements', '-', bundle], { env }))
+    const entitlements = JSON.parse(execFileSync('xcrun', ['swift', 'scripts/read-ios-entitlements.swift', bundle],
+      { env, encoding: 'utf8' }))
     assert.equal(entitlements['com.apple.developer.team-identifier'], team)
     assert.deepEqual(entitlements['com.apple.security.application-groups'], [group])
-    assert.ok(!entitlements['get-task-allow'], 'Refusing a development-signed export.')
+    if (exported) assert.ok(!entitlements['get-task-allow'], 'Refusing a development-signed export.')
   }
 }
 
@@ -71,6 +76,11 @@ try {
   verify(join(archive, 'Products/Applications/Repro.app'))
   if (values.check) {
     console.log('Verified unsigned iPhone archive, broadcast extension and shared App Group settings.')
+  } else if (archiveOnly) {
+    const folder = join(destination, `${version}-${build}`)
+    mkdirSync(folder)
+    renameSync(archive, join(folder, 'Repro.xcarchive'))
+    console.log('Verified Xcode archive for later distribution in ' + folder)
   } else {
     const output = join(work, 'export')
     xcode(['-exportArchive', '-archivePath', archive, '-exportPath', output, '-exportOptionsPlist', options])
