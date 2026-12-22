@@ -9,6 +9,7 @@ import { Writable } from 'node:stream'
 import { promisify } from 'node:util'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
+import manifest from '../plugins/repro/plugin.json' with { type: 'json' }
 
 const realpath = promisify(fsRealpath.native)
 
@@ -130,7 +131,7 @@ async function save(connection, previous) {
 }
 
 async function verify({ url, token }) {
-  const client = new Client({ name: 'repro-installer', version: '0.1.3' })
+  const client = new Client({ name: 'repro-installer', version: manifest.version })
   const signal = AbortSignal.timeout(10_000)
   const transport = new StreamableHTTPClientTransport(new URL(url), {
     requestInit: { headers: { Authorization: `Bearer ${token}` } },

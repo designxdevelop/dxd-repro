@@ -4,8 +4,21 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 import { filenames, prepareSite } from './release-site.mjs'
+import { hasCurrentDownloads } from './publish-release.mjs'
 
-test('desktop releases keep standalone Web and Android downloads until the next full release', t => {
+test('deployment checks each current app link and does not require a source link', () => {
+  const version = '1.1.0'
+  const { mac, windows, android } = filenames(version)
+  const links = [mac, windows, android].map(name => `<a class="download" href="/repro/downloads/${name}" download>${name}</a>`).join('')
+  assert.ok(hasCurrentDownloads(links, version))
+  assert.ok(hasCurrentDownloads(links.replaceAll('href="/', 'href="https://designxdevelop.com/'), version))
+  for (const name of [mac, windows, android]) {
+    assert.ok(!hasCurrentDownloads(links.replace(name, name.replace(version, '0.1.5')), version))
+  }
+  assert.ok(!hasCurrentDownloads(links.replaceAll('href=', 'src='), version))
+})
+
+test('one version refreshes every app on both the legacy and app-only download page', t => {
   const root = mkdtempSync(join(tmpdir(), 'repro-downloads-'))
   t.after(() => rmSync(root, { recursive: true, force: true }))
   const dir = join(root, 'dist')
@@ -22,27 +35,25 @@ const webBundle = reproDownloadPath + 'Repro-0.1.5-Web.zip';
 const androidApk = reproDownloadPath + 'Repro-0.1.5-Android.apk';
 Mac app <span>v{repro.version} · ZIP · 50.0 MB</span>
 Web bundle <span>v{repro.version} · ZIP · 1.7 MB</span>
-Android app <span>v{repro.version} · APK · 6.3 MB</span>
+Android app <span>v0.1.5 · APK · 6.3 MB</span>
 Source code <span>v{repro.version} · ZIP · 1.6 MB</span>`)
   write(releases, "export const reproReleases = ['Repro-0.1.5-Android.apk', 'appcast.xml']")
   for (const path of ['worker.ts', 'worker.test.ts', 'public/_headers']) write(path, "'appcast.xml'")
-  for (const version of ['0.1.6', '0.1.6', '0.1.7', '0.1.8', '0.1.9', '0.1.10']) {
-    if (version === '0.1.9') {
+  for (const version of ['0.1.8', '1.1.0', '1.1.0', '1.1.1']) {
+    const appsOnly = version !== '0.1.8'
+    if (appsOnly) {
       write(page, read(page).split('\n').filter(line => !/webBundle|Web bundle|Source code/.test(line)).join('\n'))
     }
-    const appsOnly = ['0.1.9', '0.1.10'].includes(version)
-    const desktop = !['0.1.8', '0.1.10'].includes(version)
-    const names = Object.values(filenames(version, desktop))
-    assert.equal(names.length, desktop ? 3 : 6)
+    const names = Object.values(filenames(version))
+    assert.equal(names.length, 6)
     const source = 'repro-' + version + '-source.zip'
     for (const name of [...names, source]) writeFileSync(join(dir, name), name)
-    prepareSite(root, dir, version, desktop)
-    const standalone = desktop ? (appsOnly ? '0.1.8' : '0.1.5') : version
-    assert.ok(read(data).includes('prebuilt ' + standalone + ' Web bundle'))
-    assert.ok(read(page).includes('Repro-' + standalone + '-Android.apk'))
-    assert.equal(read(page).includes('Repro-' + standalone + '-Web.zip'), !appsOnly)
-    assert.equal(read(page).includes('Web bundle <span>v' + (desktop ? standalone : '{repro.version}')), !appsOnly)
-    assert.ok(read(page).includes('Android app <span>v' + (desktop ? standalone : '{repro.version}')))
+    prepareSite(root, dir, version)
+    assert.ok(read(data).includes('prebuilt ' + version + ' Web bundle'))
+    assert.ok(read(page).includes('Repro-' + version + '-Android.apk'))
+    assert.equal(read(page).includes('Repro-' + version + '-Web.zip'), !appsOnly)
+    assert.equal(read(page).includes('Web bundle <span>v{repro.version}'), !appsOnly)
+    assert.ok(read(page).includes('Android app <span>v{repro.version}'))
     for (const name of names) assert.equal(read(releases).split(name).length, 2)
     assert.ok(read(page).includes('Repro-Setup-' + version + '-x64.exe'))
     assert.ok(read(page).includes('Repro-' + version + '-macOS-arm64.zip'))

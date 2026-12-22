@@ -77,7 +77,26 @@ struct Clip: Identifiable, Codable, Equatable, Sendable {
     var durationMs: Int
     var pendingGeneration: UUID?
     var sentTo: String?
+    var attemptedConnection: UUID?
     var failed = false
+
+    func needsRerouteWarning(to connection: UUID) -> Bool {
+        failed && attemptedConnection != connection
+    }
+
+    // Save this state before starting a transfer. If the app is suspended
+    // after the server accepts the video, only a manual retry is safe.
+    func preparingUpload(to connection: UUID, confirmedReroute: Bool = false) throws -> Clip {
+        guard sentTo == nil, confirmedReroute || !needsRerouteWarning(to: connection) else {
+            throw ReproError("Check the previous upload before sending to another workspace.")
+        }
+        _ = try info.header(durationMs: durationMs)
+        var pending = self
+        pending.pendingGeneration = nil
+        pending.attemptedConnection = connection
+        pending.failed = true
+        return pending
+    }
 
     func shouldSend(using consent: SendConsent?, connection: UUID?) -> Bool {
         guard let consent, let connection else { return false }

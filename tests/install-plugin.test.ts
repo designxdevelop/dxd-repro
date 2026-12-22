@@ -92,6 +92,8 @@ test('a cached Mac plugin launches with the original app runtime, even without n
     const node = join(contents, 'Helpers/node')
     await mkdir(join(contents, 'Helpers'), { recursive: true })
     await mkdir(join(workspace, 'scripts'), { recursive: true })
+    await mkdir(join(workspace, 'plugins/repro'), { recursive: true })
+    await copyFile(join(root, 'plugins/repro/plugin.json'), join(workspace, 'plugins/repro/plugin.json'))
     await copyFile(process.execPath, node, constants.COPYFILE_FICLONE)
     await copyFile(join(root, 'scripts/install-plugin.mjs'), join(workspace, 'scripts/install-plugin.mjs'))
     await symlink(join(root, 'node_modules'), join(workspace, 'node_modules'))

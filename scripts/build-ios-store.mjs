@@ -1,7 +1,7 @@
 // Local App Store Connect export. Never upload or ask Xcode to modify developer accounts.
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 
@@ -16,13 +16,18 @@ const { values } = parseArgs({ options: {
 } })
 if (values.help) { console.log(usage); process.exit(0) }
 const team = process.env.REPRO_IOS_TEAM_ID
-const build = values.build ?? (values.check ? '1' : '')
+process.chdir(resolve(import.meta.dirname, '..'))
+const { version } = JSON.parse(readFileSync('package.json', 'utf8'))
+const config = readFileSync('ios/Config/Repro.xcconfig', 'utf8')
+const projectBuild = config.match(/^CURRENT_PROJECT_VERSION = (\d+)$/m)?.[1]
+const build = values.build ?? (values.check ? projectBuild : '')
 assert.equal(process.platform, 'darwin', 'Run on a Mac with Xcode 27 or later.')
 assert.ok(/^[1-9]\d*$/.test(build), usage)
-if (values.version !== undefined) assert.ok(/^\d+\.\d+(?:\.\d+)?$/.test(values.version), usage)
+assert.equal(config.match(/^MARKETING_VERSION = (.+)$/m)?.[1], version, 'iPhone and Repro versions must match.')
+if (values.version !== undefined) assert.equal(values.version, version, 'Use the current Repro version.')
+assert.ok(Number(build) >= Number(projectBuild), 'Choose an unused build number at least as high as the project build.')
 if (!values.check) assert.ok(/^[A-Z0-9]{10}$/.test(team ?? ''), usage)
 
-process.chdir(resolve(import.meta.dirname, '..'))
 const env = {
   PATH: '/usr/bin:/bin:/usr/sbin:/sbin', HOME: process.env.HOME, TMPDIR: process.env.TMPDIR,
   DEVELOPER_DIR: process.env.DEVELOPER_DIR,
@@ -40,7 +45,7 @@ function verify(app, exported = false) {
     assert.deepEqual(info.CFBundleSupportedPlatforms, ['iPhoneOS'])
     assert.equal(info.CFBundleIdentifier, expected)
     assert.equal(info.CFBundleVersion, build)
-    assert.equal(info.CFBundleShortVersionString, values.version ?? main.CFBundleShortVersionString)
+    assert.equal(info.CFBundleShortVersionString, version)
     assert.equal(info.ReproAppGroup, group)
     if (!exported) continue
     execFileSync('codesign', ['--verify', '--strict', bundle], { env })
@@ -61,7 +66,6 @@ try {
   xcode(['-quiet', '-project', 'ios/Repro.xcodeproj', '-scheme', 'Repro', '-configuration', 'Release',
     '-destination', 'generic/platform=iOS', '-derivedDataPath', join(work, 'DerivedData'), '-archivePath', archive,
     `REPRO_BUNDLE_ID=${id}`, `REPRO_APP_GROUP=${group}`, `CURRENT_PROJECT_VERSION=${build}`,
-    ...(values.version ? [`MARKETING_VERSION=${values.version}`] : []),
     ...(values.check ? ['CODE_SIGNING_ALLOWED=NO', 'CODE_SIGNING_REQUIRED=NO', 'DEVELOPMENT_TEAM=']
       : [`DEVELOPMENT_TEAM=${team}`]), 'archive'])
   verify(join(archive, 'Products/Applications/Repro.app'))

@@ -47,7 +47,7 @@ private struct ClockPanel: View {
 
 private struct RecorderPanel: View {
     @Environment(LibraryModel.self) private var model
-    @State private var confirmAuto = false
+    @State private var autoDestination: Connection?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -72,16 +72,25 @@ private struct RecorderPanel: View {
                     Text("On stop").foregroundStyle(.secondary)
                     Spacer()
                     Menu {
-                        Button("Save on iPhone", systemImage: "internaldrive") { model.setAutomatic(false) }
-                        if let connection = model.connection {
-                            Button(connection.target.action, systemImage: "paperplane") { confirmAuto = true }
-                        } else {
-                            Button("Pair workspace…", systemImage: "link") { model.showPairing() }
+                        Button("Save on iPhone", systemImage: model.automatic ? "internaldrive" : "checkmark") {
+                            model.setAutomatic(to: nil)
+                        }
+                        if !model.saved.entries.isEmpty {
+                            Section("Send automatically") {
+                                WorkspaceChoices(selected: model.automatic ? model.connection?.id : nil) {
+                                    if !model.automatic || model.connection?.id != $0.id { autoDestination = $0 }
+                                }
+                                .disabled(!model.canChangeDestination)
+                            }
+                        }
+                        Button(model.connection == nil ? "Pair workspace…" : "Manage workspaces…", systemImage: "link") {
+                            model.showPairing()
                         }
                     } label: {
                         HStack(spacing: 8) {
                             Image(systemName: model.automatic ? "paperplane" : "internaldrive")
-                            Text(model.automatic ? model.connection?.target.action ?? "Send" : "Save on iPhone")
+                            Text(model.automatic ? model.connection?.displayName ?? "Send" : "Save on iPhone")
+                                .lineLimit(2).truncationMode(.middle)
                             Spacer(minLength: 6)
                             Image(systemName: "chevron.down").font(.caption).foregroundStyle(.secondary)
                         }
@@ -91,11 +100,11 @@ private struct RecorderPanel: View {
                         .overlay(RoundedRectangle(cornerRadius: 11).stroke(Color.hairline))
                     }
                     .tint(.primary)
-                    .disabled(model.live != nil || model.openingPicker)
+                    .disabled(!model.automatic && !model.canChangeDestination)
                 }
                 .font(.subheadline)
                 if model.automatic, let workspace = model.connection {
-                    Text("Return to Repro to send new recordings to \(workspace.target.project). " + workspace.target.impact)
+                    Text("\(workspace.target.action) · \(workspace.displayName)\nReturn to Repro after stopping. " + workspace.target.impact)
                         .font(.footnote).foregroundStyle(.secondary).frame(maxWidth: .infinity, alignment: .leading)
                 }
                 if #available(iOS 27, *) {
@@ -126,13 +135,13 @@ private struct RecorderPanel: View {
         .background(Color.panel)
         .clipShape(.rect(cornerRadius: 18))
         .overlay(RoundedRectangle(cornerRadius: 18).stroke(Color.hairline))
-        .confirmationDialog("Send new screen recordings automatically?", isPresented: $confirmAuto, titleVisibility: .visible) {
-            Button("Turn on automatic sending") { model.setAutomatic(true) }
+        .confirmationDialog("Send new screen recordings automatically?", isPresented: Binding(
+            get: { autoDestination != nil }, set: { if !$0 { autoDestination = nil } }
+        ), titleVisibility: .visible, presenting: autoDestination) { connection in
+            Button("Turn on automatic sending") { model.setAutomatic(to: connection.id) }
             Button("Cancel", role: .cancel) {}
-        } message: {
-            if let connection = model.connection {
-                Text("When you return to Repro, new recordings will go to \(connection.target.project) at \(connection.origin.absoluteString). " + connection.target.impact)
-            }
+        } message: { connection in
+            Text("When you return to Repro, new recordings will go to \(connection.displayName) at \(connection.origin.absoluteString). " + connection.target.impact)
         }
     }
 }
@@ -201,14 +210,18 @@ struct HomeView: View {
                     .frame(width: 23, height: 23).accessibilityHidden(true)
                 Text("Repro").font(.title3.bold()).tracking(-0.9)
                 Text("/").foregroundStyle(.tertiary)
-                Button { model.showPairing() } label: {
-                    HStack(spacing: 5) {
-                        Text(model.connection?.target.project ?? "On this iPhone")
-                            .lineLimit(1).truncationMode(.middle)
-                        Image(systemName: "chevron.down").font(.caption2)
+                Group {
+                    if model.saved.entries.count > 1 {
+                        Menu {
+                            Section(model.automatic ? "Switching turns off automatic sending" : "Default workspace") {
+                                WorkspaceChoices(selected: model.connection?.id) { model.select($0.id) }
+                                    .disabled(!model.canChangeDestination)
+                            }
+                            Button("Manage workspaces…", systemImage: "link") { model.showPairing() }
+                        } label: { workspaceLabel }
+                    } else {
+                        Button { model.showPairing() } label: { workspaceLabel }
                     }
-                    .frame(minHeight: 44)
-                    .font(.subheadline)
                 }
                 .tint(.secondary)
                 Spacer(minLength: 0)
@@ -296,5 +309,15 @@ struct HomeView: View {
             selected = nil
             Task { await model.importVideo(item) }
         }
+    }
+
+    private var workspaceLabel: some View {
+        HStack(spacing: 5) {
+            Text(model.connection?.displayName ?? "On this iPhone")
+                .lineLimit(1).truncationMode(.middle)
+            Image(systemName: "chevron.down").font(.caption2)
+        }
+        .frame(minHeight: 44)
+        .font(.subheadline)
     }
 }

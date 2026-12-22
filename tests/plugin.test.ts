@@ -17,6 +17,7 @@ import { createApp } from '../server/app.ts'
 import { createMcpServer } from '../server/mcp.ts'
 import { h264EncodeArgs } from '../server/media.ts'
 import { Store } from '../server/store.ts'
+import pkg from '../package.json' with { type: 'json' }
 import { assertPrivateMode, canonicalPath, cleanup, trySymlinkFile, winBaseEnv } from './helpers.ts'
 
 const root = fileURLToPath(new URL('../plugins/repro/', import.meta.url))
@@ -48,7 +49,7 @@ async function plugin(t: TestContext, home: string, env: Record<string, string> 
   await cp(root, cache, { recursive: true })
   const manifest = JSON.parse(await readFile(join(cache, 'plugin.json'), 'utf8'))
   assert.equal(manifest.name, 'repro')
-  assert.equal(manifest.version, '0.1.3')
+  assert.equal(manifest.version, pkg.version)
   await stat(join(cache, manifest.extensions['com.openai'].onboardingSkill))
   await stat(join(cache, manifest.extensions['com.openai'].interface.composerIcon))
   await stat(join(cache, 'skills/review-feedback/SKILL.md'))
@@ -116,6 +117,7 @@ test('installed plugin exposes the Repro app, scoped tools and private local MP4
   const [widget] = (await client.readResource({ uri: inbox })).contents
   assert.equal(widget.mimeType, 'text/html;profile=mcp-app')
   assert.ok('text' in widget && widget.text.includes('ui/initialize'))
+  assert.ok(widget.text.includes(`appInfo:{name:'Repro',version:'${pkg.version}'}`))
   assert.ok(widget._meta?.ui)
   await assert.rejects(client.readResource({ uri: 'file:///etc/hosts' }), /Unknown Repro resource/)
   assert.equal((await call('open_repro')).structuredContent?.total, 1)

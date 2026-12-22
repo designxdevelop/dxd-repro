@@ -11,6 +11,7 @@ import { MAX_BYTES, MAX_DURATION_MS, MAX_MARKERS, type Recording, type Repositor
 import { execCommand, findExecutable, killProcessTree, spawnCommand } from '../server/exec.ts'
 import { previewTimes } from '../server/mcp.ts'
 import { getFrame } from '../server/media.ts'
+import manifest from '../plugins/repro/plugin.json' with { type: 'json' }
 
 const realpath = promisify(fsRealpath.native)
 const usage = 'npm run agent -- --repo <Git root> --project <name> [--watch] [--apply] [--allow-dirty] [--model <id>]'
@@ -417,7 +418,7 @@ async function main() {
   const stop = new AbortController()
   process.once('SIGINT', () => stop.abort())
   process.once('SIGTERM', () => stop.abort())
-  const client = new Client({ name: 'repro-codex', version: '0.1.3' })
+  const client = new Client({ name: 'repro-codex', version: manifest.version })
   const transport = new StreamableHTTPClientTransport(endpoint(process.env.REPRO_URL), {
     requestInit: { headers: { Authorization: 'Bearer ' + token }, redirect: 'error' },
   })

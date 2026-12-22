@@ -100,12 +100,84 @@ struct Target: Codable, Equatable, Sendable {
     }
 }
 
-struct Connection: Codable, Sendable {
+struct Connection: Identifiable, Codable, Sendable {
     let id: UUID
     let origin: URL
     let pin: String?
     let token: String
     let target: Target
+    // Only used for repeated pairings with otherwise identical labels.
+    // The actual project sent to the server never changes.
+    var pairingNumber: Int?
+    var displayName: String { pairingNumber.map { "\(target.project) (\($0))" } ?? target.project }
+}
+
+// Keep the list and its selection in one device-only Keychain item. One
+// server can issue independent credentials for several projects or actions.
+struct SavedConnections: Codable, Sendable {
+    private(set) var entries: [Connection] = []
+    private(set) var selectedID: UUID?
+    var selected: Connection? { selectedID.flatMap(connection) }
+
+    init() {}
+
+    init(keychainData data: Data) throws {
+        let decoder = JSONDecoder()
+        if let saved = try? decoder.decode(Self.self, from: data) {
+            self = saved
+        } else {
+            // The original Keychain item held one Connection. Preserve its ID
+            // so consent for an existing pairing still belongs to that pairing.
+            self.init()
+            add(try decoder.decode(Connection.self, from: data))
+        }
+        guard Set(entries.map(\.id)).count == entries.count,
+              entries.isEmpty ? selectedID == nil : selected != nil else {
+            throw ReproError("Couldn’t read the saved workspaces.")
+        }
+        for entry in entries {
+            guard PairLink.validOrigin(entry.origin.absoluteString) != nil,
+                  PairLink.validToken(entry.token, prefix: "rc_") else {
+                throw ReproError("Couldn’t read a saved workspace key.")
+            }
+            try entry.target.validate()
+        }
+    }
+
+    func connection(_ id: UUID) -> Connection? { entries.first { $0.id == id } }
+
+    mutating func add(_ entry: Connection) {
+        guard connection(entry.id) == nil else { return }
+        var added = entry
+        let used = Set(entries.filter {
+            $0.origin == entry.origin && $0.target.project == entry.target.project &&
+                $0.target.action == entry.target.action
+        }.map { $0.pairingNumber ?? 1 })
+        if !used.isEmpty {
+            var number = 2
+            while used.contains(number) { number += 1 }
+            added.pairingNumber = number
+        }
+        entries.append(added)
+        selectedID = entry.id
+    }
+
+    mutating func select(_ id: UUID) {
+        if connection(id) != nil { selectedID = id }
+    }
+
+    mutating func remove(_ id: UUID) {
+        entries.removeAll { $0.id == id }
+        if selectedID == id { selectedID = entries.last?.id }
+    }
+
+    func destination(for clip: Clip, choice: UUID?) -> Connection? {
+        if let choice { return connection(choice) }
+        // Retrying under a different grant could create a second recording
+        // or run. Never silently substitute the current default.
+        if clip.failed { return clip.attemptedConnection.flatMap(connection) }
+        return selected
+    }
 }
 
 struct Accepted: Decodable, Sendable {

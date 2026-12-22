@@ -6,8 +6,13 @@ import PhotosUI
 final class LibraryModel {
     var library: Library?
     var clips: [Clip] = []
-    var connection: Connection?
-    var automatic = false
+    private(set) var saved = SavedConnections()
+    var connection: Connection? { saved.selected }
+    private(set) var automatic = false
+    private var loadedConnections = false
+    var canChangeDestination: Bool {
+        uploadID == nil && !pairing && live == nil && !openingPicker && !finishing
+    }
     var live: LiveStatus?
     var openingPicker = false
     var finishing = false
@@ -29,8 +34,7 @@ final class LibraryModel {
             let group = try Library.shared()
             library = group
             group.cleanInterrupted()
-            connection = try CredentialStore.read()
-            if let consent = group.consent { automatic = consent.connection == connection?.id }
+            loadConnections()
             refresh()
         } catch { report(error, fallback: "Couldn’t open the recording library.") }
     }
@@ -52,6 +56,7 @@ final class LibraryModel {
     func sceneChanged(_ phase: ScenePhase) async {
         active = phase == .active
         guard active else { return }
+        if !loadedConnections { loadConnections() }
         refresh()
         if #unavailable(iOS 27) {
             // The extension finishes outside this process and may publish a
@@ -108,6 +113,10 @@ final class LibraryModel {
 
     func showPairing(_ url: URL? = nil) {
         guard !pairing else { return }
+        if !loadedConnections {
+            loadConnections()
+            guard loadedConnections else { return }
+        }
         pairingError = nil
         link = url?.absoluteString ?? ""
         if url != nil, (try? PairLink(link)) == nil {
@@ -118,39 +127,81 @@ final class LibraryModel {
         showingPairing = true
     }
 
+    private func loadConnections() {
+        do {
+            saved = try CredentialStore.read()
+            automatic = connection.map { library?.consent?.connection == $0.id } ?? false
+            loadedConnections = true
+        } catch {
+            report(error, fallback: "Couldn’t open saved workspaces. Your recordings are still available.")
+        }
+    }
+
+    // Clear consent before changing defaults. An interrupted write must never
+    // authorize an old take for a new workspace, even after an app restart.
+    private func saveConnections(_ next: SavedConnections) throws {
+        guard loadedConnections, let library else { throw ReproError("Couldn’t open saved workspaces.") }
+        if next.selectedID != saved.selectedID {
+            try library.setConsent(nil)
+            automatic = false
+        }
+        try CredentialStore.save(next)
+        saved = next
+        pairingError = nil
+    }
+
     func pair() async {
-        guard !pairing, uploadID == nil, let library else { return }
+        guard canChangeDestination, loadedConnections, library != nil else { return }
         pairing = true
         pairingError = nil
         defer { pairing = false }
         do {
             let paired = try await CaptureAPI.pair(PairLink(link))
-            try library.setConsent(nil)
-            automatic = false
-            try CredentialStore.save(paired)
-            connection = paired
+            var next = saved
+            next.add(paired)
+            try saveConnections(next)
             link = ""
         } catch {
             pairingError = (error as? ReproError)?.errorDescription ?? "Couldn’t verify this workspace. Use a fresh pairing link."
         }
     }
 
-    func disconnect() {
-        guard let library, uploadID == nil, !pairing else { return }
-        do {
-            try library.setConsent(nil)
-            automatic = false
-            try CredentialStore.clear()
-            connection = nil
-        } catch { pairingError = "Couldn’t disconnect this workspace." }
+    func select(_ id: UUID) {
+        guard canChangeDestination, id != saved.selectedID, saved.connection(id) != nil else { return }
+        var next = saved
+        next.select(id)
+        do { try saveConnections(next) }
+        catch { connectionError(error, fallback: "Couldn’t switch workspaces.") }
     }
 
-    func setAutomatic(_ enabled: Bool) {
-        guard let library, let connection else { return }
+    func disconnect(_ id: UUID) {
+        guard canChangeDestination, saved.connection(id) != nil else { return }
+        var next = saved
+        next.remove(id)
+        do { try saveConnections(next) }
+        catch { connectionError(error, fallback: "Couldn’t disconnect this workspace.") }
+    }
+
+    private func connectionError(_ error: Error, fallback: String) {
+        if showingPairing { pairingError = (error as? ReproError)?.errorDescription ?? fallback }
+        else { report(error, fallback: fallback) }
+    }
+
+    func setAutomatic(to id: UUID?) {
+        // Opting out can always stop the remaining queue. The current transfer
+        // retains the credential and recording ID it started with.
+        guard id == nil || canChangeDestination, let library else { return }
         do {
-            try library.setConsent(enabled ? SendConsent(generation: UUID(), connection: connection.id) : nil)
-            automatic = enabled
-        } catch { report(error, fallback: "Couldn’t update the send preference.") }
+            if let id, id != saved.selectedID {
+                guard saved.connection(id) != nil else { return }
+                var next = saved
+                next.select(id)
+                try saveConnections(next)
+            }
+            try library.setConsent(id.map { SendConsent(generation: UUID(), connection: $0) })
+            automatic = id != nil
+            pairingError = nil
+        } catch { connectionError(error, fallback: "Couldn’t update the send preference.") }
     }
 
     private func checkQueue() {
@@ -158,18 +209,15 @@ final class LibraryModel {
               let consent = library?.consent, let clip = clips.last(where: {
                   $0.shouldSend(using: consent, connection: connection.id)
               }) else { return }
-        send(clip)
+        send(clip, to: connection.id)
     }
 
-    func send(_ clip: Clip) {
-        guard let connection, let library, clip.sentTo == nil, uploadID == nil, !pairing else { return }
-        var pending = clip
-        pending.pendingGeneration = nil
-        pending.failed = true
+    func send(_ clip: Clip, to id: UUID, confirmedReroute: Bool = false) {
+        guard let connection = saved.connection(id), let library, clip.sentTo == nil,
+              uploadID == nil, !pairing, clips.contains(clip) else { return }
+        var pending: Clip
         do {
-            _ = try pending.info.header(durationMs: pending.durationMs)
-            // A crash or background suspension must leave a manual retry. The
-            // server deduplicates on the stable clip UUID if it already accepted.
+            pending = try clip.preparingUpload(to: id, confirmedReroute: confirmedReroute)
             try library.save(pending)
         } catch {
             report(error, fallback: "Couldn’t prepare the recording.")
@@ -192,7 +240,7 @@ final class LibraryModel {
                         self.progress = min(1, max(0, ratio))
                     }
                 }
-                pending.sentTo = connection.target.project
+                pending.sentTo = connection.displayName
                 pending.failed = false
                 update(pending)
             } catch is CancellationError {

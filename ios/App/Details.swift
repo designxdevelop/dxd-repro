@@ -1,51 +1,111 @@
 import AVKit
 import SwiftUI
 
+/// The project alone isn't unique. A server may offer draft, MCP and Codex
+/// pairings for the same project, and two servers may use the same name.
+struct WorkspaceChoices: View {
+    @Environment(LibraryModel.self) private var model
+    let selected: UUID?
+    let choose: (Connection) -> Void
+
+    var body: some View {
+        ForEach(model.saved.entries) { entry in
+            Button {
+                choose(entry)
+            } label: {
+                Text(entry.displayName)
+                Text(entry.target.action + " · " + entry.origin.absoluteString)
+                if selected == entry.id { Image(systemName: "checkmark") }
+            }
+        }
+    }
+}
+
 struct PairingView: View {
     @Environment(LibraryModel.self) private var model
     @Environment(\.dismiss) private var dismiss
-    @State private var disconnect = false
-    @State private var replacing = false
+    @State private var removing: Connection?
+    @State private var adding = false
     @State private var confirmAuto = false
+
+    private var showLink: Bool { adding || model.connection == nil || !model.link.isEmpty }
+
+    private func entryRow(_ entry: Connection) -> some View {
+        let selected = model.saved.selectedID == entry.id
+        return Button {
+            model.select(entry.id)
+        } label: {
+            HStack(spacing: 12) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(entry.displayName).font(.headline).foregroundStyle(.primary)
+                    Text(entry.target.action).font(.subheadline).foregroundStyle(.secondary)
+                    Text(entry.origin.absoluteString).font(.footnote).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 0)
+                if selected {
+                    Image(systemName: "checkmark").font(.headline).foregroundStyle(Color.coral)
+                        .accessibilityHidden(true)
+                }
+            }
+            .padding(.vertical, 5)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .swipeActions {
+            Button("Disconnect", systemImage: "link.badge.minus") { removing = entry }.tint(.red)
+        }
+    }
 
     var body: some View {
         @Bindable var model = model
         NavigationStack {
             Form {
-                if let connection = model.connection {
-                    Section("Paired workspace") {
-                        LabeledContent("Project", value: connection.target.project)
-                        LabeledContent("On send", value: connection.target.action)
-                        Text(connection.origin.absoluteString).font(.footnote).foregroundStyle(.secondary)
-                        Text(connection.target.impact).font(.subheadline)
+                if !showLink, let connection = model.connection {
+                    Section {
+                        ForEach(model.saved.entries) { entry in entryRow(entry) }
+                        Button("Pair another workspace", systemImage: "link.badge.plus") { adding = true }
+                    } header: {
+                        Text("Paired workspaces")
+                    } footer: {
+                        if model.automatic {
+                            Text("Switching or pairing a workspace turns off automatic sending.")
+                        } else {
+                            Text("Choose a default. You can change it for individual recordings.")
+                        }
                         #if targetEnvironment(simulator)
                         if CredentialStore.sessionOnly {
-                            Text("This unsigned Simulator build keeps its connection only until the app closes.")
+                            Text("This unsigned Simulator build keeps pairings only until the app closes.")
                                 .font(.footnote).foregroundStyle(.secondary)
                         }
                         #endif
                     }
+                    .disabled(!model.canChangeDestination)
                     Section {
                         Toggle("Send automatically", isOn: Binding(
                             get: { model.automatic },
                             set: { value in
                                 if value { confirmAuto = true }
-                                else { model.setAutomatic(false) }
+                                else { model.setAutomatic(to: nil) }
                             }
                         ))
-                        .disabled(model.live != nil || model.openingPicker)
+                        .disabled(!model.automatic && !model.canChangeDestination)
+                        if model.automatic { Text(connection.target.impact).font(.subheadline) }
                     } footer: {
-                        Text("New screen recordings send when you return to Repro. Imported videos and existing clips stay local until you send them.")
-                    }
-                    if !replacing && model.link.isEmpty {
-                        Section {
-                            Button("Pair another workspace", systemImage: "link.badge.plus") { replacing = true }
-                            Button("Disconnect", systemImage: "link.badge.minus", role: .destructive) { disconnect = true }
+                        if model.automatic {
+                            Text("Return to Repro to send new recordings to \(connection.displayName). Imports and existing clips stay local.")
+                        } else {
+                            Text("Recordings stay on this iPhone until you send them.")
                         }
-                        .disabled(model.uploadID != nil || model.pairing)
+                    }
+                    Section {
+                        Button("Disconnect \(connection.displayName)", systemImage: "link.badge.minus", role: .destructive) {
+                            removing = connection
+                        }
+                        .disabled(!model.canChangeDestination)
                     }
                 }
-                if model.connection == nil || replacing || !model.link.isEmpty {
+                if showLink {
                     Section {
                         Text("Scan the pairing code on your computer with the iPhone Camera, or paste the link here.")
                         SecureField("repro://pair?…", text: $model.link)
@@ -68,16 +128,18 @@ struct PairingView: View {
                         Button {
                             Task {
                                 await model.pair()
-                                if model.link.isEmpty { replacing = false }
+                                if model.link.isEmpty { adding = false }
                             }
                         } label: {
                             if model.pairing { ProgressView().tint(.black) }
-                            else { Text(model.connection == nil ? "Pair workspace" : "Replace workspace") }
+                            else { Text("Pair workspace") }
                         }
                         .buttonStyle(PrimaryAction())
-                        .disabled((try? PairLink(model.link)) == nil || model.pairing || model.uploadID != nil)
+                        .disabled((try? PairLink(model.link)) == nil || !model.canChangeDestination)
                     } footer: {
-                        Text("Only pair a workspace you trust. Pairing alone never sends a recording.")
+                        Text(model.connection == nil
+                            ? "Only pair a workspace you trust. Pairing alone never sends a recording."
+                            : "Only pair a workspace you trust. This becomes your default. Your other pairings stay saved and automatic sending turns off.")
                     }
                 }
                 if let problem = model.pairingError {
@@ -89,25 +151,38 @@ struct PairingView: View {
             }
             .scrollContentBackground(.hidden)
             .background(Color.ink)
-            .navigationTitle(model.connection == nil ? "Pair workspace" : "Workspace")
+            .navigationTitle(showLink ? "Pair workspace" : "Workspaces")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                if showLink && model.connection != nil {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Back") {
+                            model.link = ""
+                            model.pairingError = nil
+                            adding = false
+                        }.disabled(model.pairing)
+                    }
+                }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }.disabled(model.pairing)
                 }
             }
-            .confirmationDialog("Disconnect this iPhone?", isPresented: $disconnect, titleVisibility: .visible) {
-                Button("Disconnect", role: .destructive) { model.disconnect() }
+            .confirmationDialog("Disconnect this workspace?", isPresented: Binding(
+                get: { removing != nil }, set: { if !$0 { removing = nil } }
+            ), titleVisibility: .visible, presenting: removing) { entry in
+                Button("Disconnect", role: .destructive) { model.disconnect(entry.id) }
                 Button("Cancel", role: .cancel) {}
-            } message: {
-                Text("This removes the key from this iPhone and turns off automatic sending. Your local recordings stay here.")
+            } message: { entry in
+                Text("Remove \(entry.displayName) (\(entry.target.action)) at \(entry.origin.absoluteString) from this iPhone? Your other pairings and recordings stay here.")
             }
             .confirmationDialog("Send new recordings automatically?", isPresented: $confirmAuto, titleVisibility: .visible) {
-                Button("Turn on automatic sending") { model.setAutomatic(true) }
+                if let connection = model.connection {
+                    Button("Turn on automatic sending") { model.setAutomatic(to: connection.id) }
+                }
                 Button("Cancel", role: .cancel) {}
             } message: {
                 if let connection = model.connection {
-                    Text("New recordings will go to \(connection.target.project) when you return to Repro. " + connection.target.impact)
+                    Text("New recordings will go to \(connection.displayName) at \(connection.origin.absoluteString) when you return to Repro. " + connection.target.impact)
                 }
             }
         }
@@ -119,7 +194,8 @@ struct RecordingDetails: View {
     let id: UUID
     @State private var player: AVPlayer?
     @State private var confirmDelete = false
-    @State private var confirmSend = false
+    @State private var destinationID: UUID?
+    @State private var sending: Connection?
     @State private var aspect: CGFloat = 16.0 / 9.0
     @FocusState private var focused: Bool
 
@@ -182,18 +258,45 @@ struct RecordingDetails: View {
             .font(.subheadline)
         } else if let project = clip.sentTo {
             Label("Sent to " + project, systemImage: "checkmark.circle").foregroundStyle(.secondary)
-        } else if let connection = model.connection {
-            VStack(alignment: .leading, spacing: 8) {
-                Text(connection.target.project).font(.headline)
-                Text(connection.target.impact).font(.footnote).foregroundStyle(.secondary)
-                Button {
-                    focused = false
-                    confirmSend = true
+        } else if !model.saved.entries.isEmpty {
+            let connection = model.saved.destination(for: clip, choice: destinationID)
+            VStack(alignment: .leading, spacing: 12) {
+                Menu {
+                    WorkspaceChoices(selected: connection?.id) { destinationID = $0.id }
+                    Button("Manage workspaces…", systemImage: "link") { model.showPairing() }
                 } label: {
-                    Label(clip.failed ? "Retry upload" : connection.target.action, systemImage: "paperplane")
+                    HStack(spacing: 12) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("Send to").font(.subheadline).foregroundStyle(.secondary)
+                            Text(connection?.displayName ?? "Choose workspace").font(.headline)
+                            if let connection {
+                                Text(connection.origin.absoluteString).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        Spacer()
+                        Image(systemName: "chevron.up.chevron.down").font(.subheadline)
+                    }
+                    .multilineTextAlignment(.leading)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
                 }
-                .buttonStyle(PrimaryAction())
-                .disabled(model.uploadID != nil || clip.info.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .tint(.primary)
+                .disabled(model.uploadID != nil)
+                if let connection {
+                    let rerouting = clip.needsRerouteWarning(to: connection.id)
+                    if rerouting { Text(rerouteWarning).font(.footnote).foregroundStyle(Color.coral) }
+                    Text(connection.target.impact).font(.footnote).foregroundStyle(.secondary)
+                    Button {
+                        focused = false
+                        sending = connection
+                    } label: {
+                        Label(clip.failed && !rerouting ? "Retry upload" : connection.target.action, systemImage: "paperplane")
+                    }
+                    .buttonStyle(PrimaryAction())
+                    .disabled(model.uploadID != nil || clip.info.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                } else if clip.failed {
+                    Text("Choose a workspace to try again. Check for a previous upload first.").font(.footnote)
+                }
             }
         } else {
             Button { model.showPairing() } label: {
@@ -202,6 +305,8 @@ struct RecordingDetails: View {
             .buttonStyle(PrimaryAction())
         }
     }
+
+    private let rerouteWarning = "Your previous upload may have arrived. Sending with a different pairing can create a second recording or start another run."
 
     var body: some View {
         ScrollView {
@@ -273,15 +378,19 @@ struct RecordingDetails: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: { Text("This removes the local video, notes and markers. Copies you’ve sent are unchanged.") }
-        .confirmationDialog("Send this recording?", isPresented: $confirmSend, titleVisibility: .visible) {
-            if let clip, let connection = model.connection {
-                Button(connection.target.action) { model.send(clip) }
+        .confirmationDialog("Send this recording?", isPresented: Binding(
+            get: { sending != nil }, set: { if !$0 { sending = nil } }
+        ), titleVisibility: .visible, presenting: sending) { connection in
+            if let clip {
+                let rerouting = clip.needsRerouteWarning(to: connection.id)
+                Button(rerouting ? "Send with this pairing" : connection.target.action) {
+                    model.send(clip, to: connection.id, confirmedReroute: rerouting)
+                }
             }
             Button("Cancel", role: .cancel) {}
-        } message: {
-            if let connection = model.connection {
-                Text("The video, any audio, title, notes and markers will go to \(connection.target.project) at \(connection.origin.absoluteString). " + connection.target.impact)
-            }
+        } message: { connection in
+            let warning = clip?.needsRerouteWarning(to: connection.id) == true ? rerouteWarning + "\n\n" : ""
+            Text(warning + "The video, any audio, title, notes and markers will go to \(connection.displayName) at \(connection.origin.absoluteString). " + connection.target.impact)
         }
     }
 }

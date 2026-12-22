@@ -29,11 +29,21 @@ struct TransportProbe {
         let paired = try await CaptureAPI.pair(link("A", pin: args[2]))
         guard paired.target.project == "Vinyl", paired.target.destination == .codex,
               !paired.target.apply, paired.target.astra else { throw Failure.wrongTarget }
+        let other = try await CaptureAPI.pair(link("B", pin: args[2]))
+        guard other.origin == paired.origin, other.pin == paired.pin, other.id != paired.id,
+              other.token != paired.token, other.target.project == "Storefront",
+              other.target.destination == .draft, !other.target.apply, !other.target.astra else {
+            throw Failure.wrongTarget
+        }
         let clip = Clip(id: UUID(), created: Date(),
                         info: ClipInfo(title: "Cart", notes: "Two copies 🛒", markers: [Marker(atMs: 4600, text: "Tap +")]),
                         durationMs: 12000)
         let video = URL(fileURLWithPath: args[3])
-        for _ in 0..<2 { try await CaptureAPI.upload(clip, video: video, to: paired) { _ in } }
+        // A retry must still use the original grant after sending the same clip
+        // to a second project on the same server.
+        for connection in [paired, other, paired] {
+            try await CaptureAPI.upload(clip, video: video, to: connection) { _ in }
+        }
         do {
             try await CaptureAPI.upload(clip, video: video, to: paired) { _ in }
             throw Failure.acceptedInvalidRequest

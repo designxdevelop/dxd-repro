@@ -104,15 +104,27 @@ internal data class Target(val project: String, val destination: String, val app
     }
 }
 
-internal class Connection(val endpoint: Endpoint, val token: String, val target: Target, val auto: Boolean = false) {
+internal class Connection(
+    val endpoint: Endpoint,
+    val token: String,
+    val target: Target,
+    val id: String = UUID.randomUUID().toString(),
+    val consent: String? = null,
+    val pairingNumber: Int = 1,
+) {
     init {
         require(token.matches(Regex("rc_[a-zA-Z0-9_-]{43}")))
+        require(validId(id) && (consent == null || validId(consent)) && pairingNumber > 0)
     }
 
-    fun automatic(enabled: Boolean) = Connection(endpoint, token, target, enabled)
+    val auto get() = consent != null
+    val displayName get() = if (pairingNumber == 1) target.project else "${target.project} ($pairingNumber)"
+
+    fun automatic(enabled: Boolean) = Connection(endpoint, token, target, id,
+        if (enabled) UUID.randomUUID().toString() else null, pairingNumber)
 
     // The foreground service can verify which pairing the user saw, without passing a bearer token in an Intent.
-    fun binding(): ByteArray = MessageDigest.getInstance("SHA-256").digest(token.toByteArray(Charsets.UTF_8))
+    fun binding(): ByteArray = MessageDigest.getInstance("SHA-256").digest("$id:$token".toByteArray(Charsets.UTF_8))
     fun matches(binding: ByteArray?) = binding != null && MessageDigest.isEqual(binding, this.binding())
 }
 
@@ -128,9 +140,20 @@ internal data class Clip(
     val notes: String = "",
     val markers: List<Marker> = emptyList(),
     val sentTo: String? = null,
+    val attemptedConnection: String? = null,
 ) {
     init {
         require(validId(id) && duration > 0)
+        require(attemptedConnection == null || validId(attemptedConnection))
+    }
+
+    fun reroutingTo(connection: String) = attemptedConnection != null && attemptedConnection != connection
+
+    // A timeout can follow acceptance. A different grant can create a second recording or run.
+    fun preparingUpload(connection: String, confirmedPrevious: String? = null): Clip {
+        require(sentTo == null && (!reroutingTo(connection) || confirmedPrevious == attemptedConnection))
+        header()
+        return copy(attemptedConnection = connection)
     }
 
     fun metadata(): JSONObject = JSONObject().put("title", title)
@@ -145,7 +168,7 @@ internal data class Clip(
     }
 
     fun json(): String = metadata().put("id", id).put("created", created).put("duration", duration)
-        .put("sentTo", sentTo).toString()
+        .put("sentTo", sentTo).put("attemptedConnection", attemptedConnection).toString()
 
     companion object {
         fun read(encoded: String): Clip {
@@ -155,7 +178,7 @@ internal data class Clip(
                 data.getString("notes"), List(marks.length()) {
                     val mark = marks.getJSONObject(it)
                     Marker(mark.getInt("atMs"), mark.getString("text"))
-                }, data.opt("sentTo") as? String)
+                }, data.opt("sentTo") as? String, data.opt("attemptedConnection") as String?)
         }
     }
 }

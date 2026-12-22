@@ -1,6 +1,6 @@
 # Phone capture
 
-Each paired iPhone or Android device can submit recordings to **one project and one destination**. It cannot browse recordings, read media, change settings, manage repositories or call MCP. For capture from a phone plugged into a Mac, see [USB recording](usb.md).
+Each pairing grants upload access to **one project and one destination**. An iPhone can save several pairings, including different projects on the same computer. A pairing cannot browse recordings, read media, change settings, manage repositories or call MCP. For capture from a phone plugged into a Mac, see [USB recording](usb.md).
 
 ## Pair and send
 
@@ -9,7 +9,9 @@ Each paired iPhone or Android device can submit recordings to **one project and 
 3. Choose **Create pairing code** or **Allow Codex & create code**. Scan the QR code with the phone's camera. If the camera cannot open Repro, select **Copy pairing link** and paste the link into **Pair workspace** in the app. Check the workspace address and confirm pairing. The code is private, single-use and valid for 10 minutes.
 4. Record and open the clip to send it. Pairing leaves automatic sending off. If enabled, iPhone sends new screen recordings when you return to Repro. Android starts sending after a normal stop. Keep the local copy until the workspace finishes processing.
 
-**Close** hides a pending code. **Cancel code** invalidates it. If an exchange is interrupted, revoke the entry in **Devices** and create a fresh code. A paired credential has no scheduled expiry. **Disconnect** in the phone app removes its local connection. **Revoke access** in the workspace also invalidates the credential on the server and interrupts active uploads. Previously accepted recordings and agent jobs remain in the workspace.
+On iPhone or Android, choose **Pair another workspace** and repeat setup once for each project or action. Tap the project beside **Repro** to change your default, or choose **Send to** on a recording to send just that clip somewhere else. Choosing a new default turns off automatic sending. A retry uses the original pairing. Check for a previous upload before choosing a different pairing, which can start a second run.
+
+**Close** hides a pending code. **Cancel code** invalidates it. If an exchange is interrupted, revoke the entry in **Devices** and create a fresh code. A paired credential has no scheduled expiry. **Disconnect** in the phone app removes just that local connection. **Revoke access** in the workspace also invalidates the credential on the server and interrupts active uploads. Previously accepted recordings and agent jobs remain in the workspace.
 
 ## Connection lifecycle
 

@@ -17,12 +17,13 @@ function buildNumber(version) {
   return number
 }
 
-function releaseFiles(version, desktop) {
+export function releaseFiles(version) {
   const files = new Map()
   const current = JSON.parse(read('package.json')).version
   if (buildNumber(version) <= buildNumber(current)) throw new Error(`Version must be higher than ${current}.`)
 
-  for (const path of ['package.json', 'package-lock.json', 'windows/package.json', 'windows/package-lock.json']) {
+  for (const path of ['package.json', 'package-lock.json', 'windows/package.json', 'windows/package-lock.json',
+    'plugins/repro/plugin.json']) {
     const pkg = JSON.parse(read(path))
     const isLock = path.endsWith('-lock.json')
     if (pkg.version !== current || (isLock && pkg.packages?.['']?.version !== current)) {
@@ -33,13 +34,26 @@ function releaseFiles(version, desktop) {
     files.set(path, JSON.stringify(pkg, null, 2) + '\n')
   }
 
-  if (desktop) return files
+  const config = 'ios/Config/Repro.xcconfig'
+  const ios = read(config)
+  const marketing = /^MARKETING_VERSION = (\d+\.\d+(?:\.\d+)?)$/m
+  const build = /^CURRENT_PROJECT_VERSION = ([1-9]\d*)$/m
+  const previous = ios.match(marketing)?.[1]
+  const nextBuild = Number(ios.match(build)?.[1]) + 1
+  if (!previous || !Number.isSafeInteger(nextBuild) || buildNumber(version) <= buildNumber(
+    previous.split('.').length === 2 ? previous + '.0' : previous)) {
+    throw new Error(`Cannot advance the iPhone version in ${config}.`)
+  }
+  files.set(config, ios.replace(marketing, 'MARKETING_VERSION = ' + version)
+    .replace(build, 'CURRENT_PROJECT_VERSION = ' + nextBuild))
   const gradle = 'android/app/build.gradle.kts'
   const source = read(gradle)
   const code = /^(\s*versionCode = )(\d+)$/m
-  const name = /^(\s*versionName = )"[\d.]+"$/m
+  const name = /^(\s*versionName = )"(\d+\.\d+\.\d+)"$/m
   const nextCode = Number(source.match(code)?.[2]) + 1
-  if (!name.test(source) || !Number.isInteger(nextCode) || nextCode > 2100000000) {
+  const previousAndroid = source.match(name)?.[2]
+  if (!previousAndroid || buildNumber(version) <= buildNumber(previousAndroid) ||
+      !Number.isInteger(nextCode) || nextCode > 2100000000) {
     throw new Error(`Cannot bump Android version in ${gradle}.`)
   }
   files.set(gradle, source.replace(code, (_, prefix) => prefix + nextCode).replace(name, `$1"${version}"`))
@@ -48,13 +62,13 @@ function releaseFiles(version, desktop) {
 
 function main() {
   const { values, positionals } = parseArgs({
-    options: { 'dry-run': { type: 'boolean' }, desktop: { type: 'boolean' } }, allowPositionals: true,
+    options: { 'dry-run': { type: 'boolean' } }, allowPositionals: true,
   })
-  if (positionals.length !== 1) throw new Error('Usage: npm run release -- MAJOR.MINOR.PATCH [--desktop] [--dry-run]')
+  if (positionals.length !== 1) throw new Error('Usage: npm run release -- MAJOR.MINOR.PATCH [--dry-run]')
   const [version] = positionals
   const tags = [`v${version}`, `v${version}-desktop`]
-  const tag = values.desktop ? tags[1] : tags[0]
-  const files = releaseFiles(version, values.desktop)
+  const tag = tags[0]
+  const files = releaseFiles(version)
   if (git('branch', '--show-current') !== 'main') throw new Error('Switch to main before releasing.')
   if (git('status', '--porcelain', '--untracked-files=normal')) throw new Error('Release requires a clean working tree.')
   const remote = git('ls-remote', '--refs', 'origin', 'refs/heads/main', ...tags.map(name => 'refs/tags/' + name)).split('\n')
@@ -82,9 +96,11 @@ function main() {
   console.log(`Pushed main and ${tag}. Check GitHub Actions for release progress.`)
 }
 
-try {
-  main()
-} catch (error) {
-  console.error(error.message)
-  process.exitCode = 1
+if (import.meta.main) {
+  try {
+    main()
+  } catch (error) {
+    console.error(error.message)
+    process.exitCode = 1
+  }
 }

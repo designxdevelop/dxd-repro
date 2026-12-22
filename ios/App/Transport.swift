@@ -6,38 +6,38 @@ import Synchronization
 enum CredentialStore {
     #if targetEnvironment(simulator)
     // Unsigned Simulator builds have no Keychain access group. Keep a test
-    // connection in process memory only, never in preferences or the library.
+    // collection in process memory only, never in preferences or the library.
     private(set) static var sessionOnly = false
-    private static var temporary: Connection?
+    private static var temporary = SavedConnections()
     #endif
     private static var item: [CFString: Any] {
         [kSecClass: kSecClassGenericPassword, kSecAttrService: Bundle.main.bundleIdentifier! + ".capture",
          kSecAttrAccount: "connection", kSecAttrSynchronizable: false]
     }
 
-    static func read() throws -> Connection? {
+    static func read() throws -> SavedConnections {
+        #if targetEnvironment(simulator)
+        if sessionOnly { return temporary }
+        #endif
         var query = item
         query[kSecReturnData] = true
         var data: CFTypeRef?
         let result = SecItemCopyMatching(query as CFDictionary, &data)
-        if result == errSecItemNotFound { return nil }
+        if result == errSecItemNotFound { return SavedConnections() }
         #if targetEnvironment(simulator)
         if result != errSecSuccess {
             sessionOnly = true
             return temporary
         }
         #endif
-        guard result == errSecSuccess, let data = data as? Data,
-              let connection = try? JSONDecoder().decode(Connection.self, from: data),
-              PairLink.validOrigin(connection.origin.absoluteString) != nil,
-              PairLink.validToken(connection.token, prefix: "rc_") else {
-            throw ReproError("Unlock your iPhone to use the paired workspace.")
+        guard result == errSecSuccess, let data = data as? Data else {
+            throw ReproError("Unlock your iPhone to use saved workspaces.")
         }
-        try connection.target.validate()
-        return connection
+        return try SavedConnections(keychainData: data)
     }
 
-    static func save(_ value: Connection) throws {
+    static func save(_ value: SavedConnections) throws {
+        if value.entries.isEmpty { return try clear() }
         #if targetEnvironment(simulator)
         if sessionOnly {
             temporary = value
@@ -62,10 +62,10 @@ enum CredentialStore {
         guard result == errSecSuccess else { throw ReproError("Couldn’t save the workspace key on this iPhone.") }
     }
 
-    static func clear() throws {
+    private static func clear() throws {
         #if targetEnvironment(simulator)
         if sessionOnly {
-            temporary = nil
+            temporary = SavedConnections()
             return
         }
         #endif

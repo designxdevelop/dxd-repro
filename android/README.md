@@ -17,7 +17,7 @@ export ANDROID_USER_HOME="$PWD/.local-android"
 
 The first build downloads missing dependencies. The debug APK is `app/build/outputs/apk/debug/app-debug.apk`. The application ID is `dev.repro.recorder`. The optional `ANDROID_USER_HOME` setting above keeps the generated debug keystore inside the ignored project directory. Use the same debug keystore to update an existing installation and retain its private library.
 
-The JVM tests exercise link validation, metadata bounds, retry IDs and a loopback HTTPS server with a disposable certificate and synthetic bytes. They need the JDK's `keytool` and permission to bind to loopback. They do not open a device, contact a workspace, or run a coding agent.
+The JVM tests exercise link validation, migration from a single pairing, workspace selection, automatic-send consent, metadata bounds, retry IDs and a loopback HTTPS server with a disposable certificate and synthetic bytes. They need the JDK's `keytool` and permission to bind to loopback. They do not open a device, contact a workspace, or run a coding agent.
 
 ## Build a signed Android download
 
@@ -76,20 +76,22 @@ If Android closes Repro after the MP4 is finalized but before it appears in the 
 ## Pair and send
 
 1. In the Repro workspace, open **Devices**. Choose a project and destination and create a pairing code. For direct pairing, put the phone and the computer on the same private network. The phone's Help dialog links to the [mobile privacy policy](https://designxdevelop.com/repro/privacy/).
-2. Scan the code with the phone’s camera and open it in Repro. If the camera does not handle custom links, use **Copy pairing link** on the computer and paste the exact link under the chain icon in the app. Keep this short-lived link private.
-3. Check the workspace address before approving. Pairing starts with automatic sending off. Open a recording and confirm the destination to send it once.
-4. To send every new recording when capture stops, choose the paired action under **On stop** and confirm. Select **Save on device** again to turn this off. A Codex destination starts the CLI in the paired repository. The confirmation identifies read-only review, local edits and optional cloud processing, including selected frames and audio for Astra.
-5. To disconnect, tap the chain icon. To invalidate the server-side credential, revoke the device in the workspace. Pair again to change destinations or recover from a revoked key or changed local certificate.
+2. Scan the code with the phone’s camera and open it in Repro. You can also use **Copy pairing link** on the computer and paste it under **Pair workspace** on your phone. Keep this short-lived link private. Check the workspace address before approving.
+3. Tap the workspace name at the top of Repro to choose a default or **Pair another workspace**. You can keep several projects and actions on the same server. Each new pairing becomes the default. Pairing or switching defaults turns off automatic sending.
+4. Open a recording and tap **Send to** to choose a workspace for that recording only. Confirm the project, action and server. To send every new recording to the default workspace instead, choose its action under **On stop** and confirm. Select **Save on device** to turn this off. A Codex destination starts the CLI in the paired repository. The confirmation identifies read-only review, local edits and optional cloud processing, including selected frames and audio for Astra.
+5. To disconnect one workspace, tap the workspace name at the top of Repro and use the trash icon beside the pairing. Other pairings and local recordings stay saved. To invalidate the server-side credential, revoke the device in that workspace.
 
-The app checks the project, destination, edit permission and Astra setting before sending. It streams the MP4 without holding the whole file in memory and keeps a local copy. If the network drops, reopen the recording to retry. A retry uses the same upload ID for the same paired device. If the server accepted a recording before a timeout, it can return the original receipt. Local edits after a successful send do not update the remote copy.
+The app checks the project, destination, edit permission and Astra setting before sending. It streams the MP4 without holding the whole file in memory and keeps a local copy. If the network drops, reopen the recording to retry. Repro remembers the original pairing and upload ID even after you switch defaults, so the server can return the original receipt. If you disconnect that pairing, choose a destination explicitly. Check the previous workspace before confirming a different pairing. Sending again with another credential can create a second recording or start another run. Local edits after a successful send do not update the remote copy.
 
 ## Implementation notes
 
 - Android [MediaProjection](https://developer.android.com/media/grow/media-projection) feeds an H.264 MediaRecorder surface. A [foreground service](https://developer.android.com/develop/background-work/services/fgs/service-types) owns capture and active transfers. An interrupted or failed send is never retried silently.
-- The pairing credential and automatic-send choice are sealed with AES-GCM using an [Android Keystore](https://developer.android.com/privacy-and-security/keystore) key. Pairing requires HTTPS. Hosted links use platform certificate and hostname checks. For a pinned local link only, the app requires the exact SHA-256 digest of the certificate’s DER leaf on the paired origin. It refuses redirects and never modifies global TLS defaults.
+- Pairing credentials, the default selection and automatic-send consent are sealed together with AES-GCM using an [Android Keystore](https://developer.android.com/privacy-and-security/keystore) key. Upgrading from a single pairing preserves that credential and its existing opt-in. Recording metadata stores only a local pairing ID for retries. Pairing requires HTTPS. Hosted links use platform certificate and hostname checks. For a pinned local link only, the app requires the exact SHA-256 digest of the certificate’s DER leaf on the paired origin. It refuses redirects and never modifies global TLS defaults.
 - Video titles are limited to 160 UTF-16 code units, notes to 900 and markers to 20. The app checks the wire limit of 8,000 base64 characters before upload.
 - Android’s [local network permission](https://developer.android.com/privacy-and-security/local-network-permission) changes when targeting API 37. Revisit that permission before raising the target SDK.
 
 ## Device checks
 
 Use a test workspace and a harmless test app. Verify that denying capture starts nothing, the timer and Stop control stay in sync after choosing a single app, a marker seeks correctly after stopping, and playback works after closing and reopening Repro. Repeat with microphone consent granted and denied, and with Android’s system Stop control. Try a manual draft upload, a failed transfer while offline and a retry. Choose **Save on device** again after testing automatic delivery.
+
+Pair two test projects on the same server. Check that choosing one for a recording leaves the other as the default. Interrupt an upload, change the default and reopen the recording. Verify that **Retry upload** still targets the first pairing. Disconnect that pairing and confirm that choosing another shows a duplicate-upload warning. Cancel the send and verify the other workspace remains available.

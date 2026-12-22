@@ -30,10 +30,13 @@ try {
   const cert = await readFile(join(tmp, 'server.crt'))
   const tls = { cert, key: await readFile(join(tmp, 'server.key')) }
   const pin = new X509Certificate(cert).fingerprint256.replaceAll(':', '').toLowerCase()
-  const target = { project: 'Vinyl', destination: 'codex', apply: false, astra: true }
-  const token = 'rc_' + 'C'.repeat(43)
+  const vinyl = { project: 'Vinyl', destination: 'codex', apply: false, astra: true }
+  const storefront = { project: 'Storefront', destination: 'draft', apply: false, astra: false }
+  const vinylToken = 'rc_' + 'C'.repeat(43)
+  const storefrontToken = 'rc_' + 'D'.repeat(43)
+  const grants = new Map([['Bearer ' + vinylToken, vinyl], ['Bearer ' + storefrontToken, storefront]])
   const visits = []
-  let checks = 0
+  let vinylChecks = 0
   let uploadPath
   const errors = []
   server = createServer(tls, async (req, res) => {
@@ -41,9 +44,9 @@ try {
       const chunks = []
       for await (const bytes of req) chunks.push(bytes)
       const body = Buffer.concat(chunks)
-      visits.push(req.method + ' ' + req.url)
       const auth = req.headers.authorization
       if (req.url === '/capture/pair') {
+        visits.push(req.method + ' ' + req.url)
         assert.equal(body.length, 0)
         if (auth === 'Bearer pc_' + 'R'.repeat(43)) {
           res.writeHead(307, { Location: '/must-not-follow' }).end()
@@ -53,18 +56,24 @@ try {
           // A client that buffers the entire reply would hang here until the
           // request timeout. The server intentionally never sends the last chunk.
           res.writeHead(201, { 'Transfer-Encoding': 'chunked' })
-          res.write(JSON.stringify({ token, ...target }))
+          res.write(JSON.stringify({ token: vinylToken, ...vinyl }))
           res.write(' '.repeat(65537))
           return
         }
+        if (auth === 'Bearer pc_' + 'B'.repeat(43)) {
+          res.writeHead(201).end(JSON.stringify({ token: storefrontToken, ...storefront }))
+          return
+        }
         assert.equal(auth, 'Bearer pc_' + 'A'.repeat(43))
-        res.writeHead(201).end(JSON.stringify({ token, ...target }))
+        res.writeHead(201).end(JSON.stringify({ token: vinylToken, ...vinyl }))
         return
       }
-      assert.equal(auth, 'Bearer ' + token)
+      const target = grants.get(auth)
+      assert.ok(target, 'Expected a valid pairing credential')
+      visits.push(target.project + ' ' + req.method + ' ' + req.url)
       if (req.url === '/capture') {
-        ++checks
-        res.writeHead(200).end(JSON.stringify({ ...target, apply: checks > 2 }))
+        const changed = target === vinyl && ++vinylChecks > 2
+        res.writeHead(200).end(JSON.stringify(changed ? { ...target, apply: true } : target))
         return
       }
       assert.match(req.url, /^\/capture\/recordings\/[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/)
@@ -74,7 +83,7 @@ try {
       assert.equal(body.equals(expected), true)
       const meta = JSON.parse(Buffer.from(req.headers['x-repro-meta'], 'base64').toString('utf8'))
       assert.deepEqual(meta, { title: 'Cart', notes: 'Two copies 🛒', markers: [{ atMs: 4600, text: 'Tap +' }] })
-      res.writeHead(202).end(JSON.stringify({ id: 'test-recording', project: target.project, destination: target.destination }))
+      res.writeHead(202).end(JSON.stringify({ id: 'recording-' + target.project, project: target.project, destination: target.destination }))
     } catch (error) {
       errors.push(error)
       res.writeHead(400).end()
@@ -84,9 +93,14 @@ try {
   const origin = 'https://127.0.0.1:' + server.address().port
   await exec(output, [origin, pin, clip], { cwd: tmp, timeout: 30000 })
   assert.deepEqual(errors, [])
-  assert.deepEqual(visits, ['POST /capture/pair', 'POST /capture/pair', 'POST /capture/pair', 'GET /capture',
-    'POST ' + uploadPath, 'GET /capture', 'POST ' + uploadPath, 'GET /capture'])
-  console.log('Passed HTTPS pin, system trust, redirects, oversized replies, pairing, streaming, stable retries and destination changes.')
+  assert.deepEqual(visits, [
+    'POST /capture/pair', 'POST /capture/pair', 'POST /capture/pair', 'POST /capture/pair',
+    'Vinyl GET /capture', 'Vinyl POST ' + uploadPath,
+    'Storefront GET /capture', 'Storefront POST ' + uploadPath,
+    'Vinyl GET /capture', 'Vinyl POST ' + uploadPath,
+    'Vinyl GET /capture',
+  ])
+  console.log('Passed HTTPS pin, system trust, redirects, oversized replies, same-server pairings, streaming, scoped retries and destination changes.')
 } finally {
   server?.closeAllConnections()
   server?.close()

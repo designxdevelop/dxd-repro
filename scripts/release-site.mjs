@@ -4,15 +4,12 @@ import { createHash } from 'node:crypto'
 
 export const sha256 = file => createHash('sha256').update(readFileSync(file)).digest('hex')
 
-export function filenames(version, desktop = false) {
+export function filenames(version) {
   if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error('Invalid release version')
-  const apps = {
+  return {
     mac: `Repro-${version}-macOS-arm64.zip`,
     windows: `Repro-Setup-${version}-x64.exe`,
     portable: `Repro-${version}-Windows-x64.zip`,
-  }
-  return desktop ? apps : {
-    ...apps,
     android: `Repro-${version}-Android.apk`,
     ios: `Repro-${version}-iOS-Simulator.zip`,
     web: `Repro-${version}-Web.zip`,
@@ -20,8 +17,8 @@ export function filenames(version, desktop = false) {
 }
 
 // Keep earlier immutable downloads available. Fail if the site layout has changed.
-export function prepareSite(site, dir, version, desktop = false) {
-  const files = filenames(version, desktop)
+export function prepareSite(site, dir, version) {
+  const files = filenames(version)
   const source = `repro-${version}-source.zip`
   const read = path => readFileSync(join(site, path), 'utf8')
   const write = (path, data) => writeFileSync(join(site, path), data)
@@ -35,7 +32,7 @@ export function prepareSite(site, dir, version, desktop = false) {
   data = replace(data, /version: '[\d.]+'/, `version: '${version}'`)
   data = replace(data, /source: '\/repro\/repro-[\d.]+-source.zip'/, `source: '/repro/${source}'`)
   data = replace(data, /digest: '[a-f0-9]{64}'/, `digest: '${sha256(join(dir, source))}'`)
-  if (!desktop) data = data.replace(/prebuilt [\d.]+ Web bundle/, `prebuilt ${version} Web bundle`)
+  data = data.replace(/prebuilt [\d.]+ Web bundle/, `prebuilt ${version} Web bundle`)
   data = data
     .replace(/Install v[\d.]+ once/, 'Install the Windows app once')
     .replace('move it to Applications. To build', 'move it to Applications. Repro checks for updates automatically. To build')
@@ -50,11 +47,6 @@ export function prepareSite(site, dir, version, desktop = false) {
     // The app-only download page still publishes the archives for existing URLs.
     if (key === 'web' && !page.includes('const webBundle =')) continue
     if (key === 'source' && !page.includes('Source code <span>')) continue
-    if (desktop && (key === 'android' || key === 'web')) {
-      // Preserve each earlier build's own label when the page version changes.
-      page = page.replace(label + ' <span>v{repro.version}', label + ' <span>v' + previous)
-      continue
-    }
     const name = files[key] ?? source
     if (variable) {
       const prefix = 'const ' + variable + ' = reproDownloadPath + '

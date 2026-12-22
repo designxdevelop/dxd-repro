@@ -57,6 +57,7 @@ class RecorderService : Service() {
         const val MIC = "mic"
         const val AUTO = "auto"
         const val BINDING = "binding"
+        const val CONFIRMED_PREVIOUS = "confirmedPrevious"
         private const val CHANNEL = "repro.capture"
         private const val FOREGROUND_ID = 15
         private const val RESULT_ID = 16
@@ -101,7 +102,8 @@ class RecorderService : Service() {
             START, SEND -> if (!Session.state.busy) {
                 val capture = intent.action == START
                 val mic = intent.getBooleanExtra(MIC, false)
-                val auto = intent.getBooleanExtra(AUTO, false)
+                val consent = intent.getStringExtra(AUTO)
+                val binding = intent.getByteArrayExtra(BINDING)
                 id = if (capture) UUID.randomUUID().toString() else intent.getStringExtra(CLIP).orEmpty()
                 if (!validId(id)) {
                     stopSelf()
@@ -110,12 +112,17 @@ class RecorderService : Service() {
                 Session.publish(Status(if (capture) Phase.STARTING else Phase.SENDING, id))
                 var type = if (capture) ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION else 0
                 if (capture && mic) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-                if (!capture || auto) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+                if (!capture || consent != null) type = type or ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
                 try {
                     startForeground(FOREGROUND_ID, notice(!capture), type)
                     worker.post {
-                        if (capture) beginRecording(intent, mic, auto)
-                        else send(library.get(id), vault.read()?.takeIf { it.matches(intent.getByteArrayExtra(BINDING)) })
+                        if (capture) {
+                            automatic = if (consent != null) vault.read()?.automaticDestination(binding, consent) else null
+                            beginRecording(intent, mic)
+                        } else {
+                            val paired = vault.read()?.entries?.singleOrNull { it.matches(binding) }
+                            send(library.get(id), paired, intent.getStringExtra(CONFIRMED_PREVIOUS))
+                        }
                     }
                 } catch (_: Exception) {
                     finishTask("Couldn’t start. Check Android permissions and try again.")
@@ -128,9 +135,8 @@ class RecorderService : Service() {
     }
 
     @Suppress("DEPRECATION")
-    private fun beginRecording(intent: Intent, mic: Boolean, auto: Boolean) {
+    private fun beginRecording(intent: Intent, mic: Boolean) {
         try {
-            if (auto) automatic = vault.read()?.takeIf { it.auto && it.matches(intent.getByteArrayExtra(BINDING)) }
             val grant = requireNotNull(intent.getParcelableExtra<Intent>(GRANT))
             val manager = getSystemService(MediaProjectionManager::class.java)!!
             val screen = requireNotNull(manager.getMediaProjection(Activity.RESULT_OK, grant))
@@ -221,16 +227,15 @@ class RecorderService : Service() {
             return
         }
         val target = automatic
-        val latest = if (target != null) vault.read() else null
-        if (target != null && !interrupted && !closed && latest?.auto == true &&
-            latest.token == target.token && latest.target == target.target) {
+        val latest = target?.let { vault.read()?.automaticDestination(it.binding(), it.consent) }
+        if (target != null && !interrupted && !closed && latest?.target == target.target) {
             send(clip, target)
         } else {
             finishTask(if (interrupted) "Recording interrupted. Saved on this device." else "Saved on this device.", clip)
         }
     }
 
-    private fun send(clip: Clip?, connection: Connection?) {
+    private fun send(clip: Clip?, connection: Connection?, confirmedPrevious: String? = null) {
         if (clip == null || connection == null || clip.sentTo != null) {
             finishTask("Couldn’t send. Check the recording and your pairing.", clip)
             return
@@ -238,13 +243,13 @@ class RecorderService : Service() {
         try {
             Session.publish(Status(Phase.SENDING, clip.id))
             startForeground(FOREGROUND_ID, notice(true), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-            api.send(connection, clip, library.video(clip.id)) { percent ->
+            val pending = library.prepareUpload(clip, connection.id, confirmedPrevious)
+            api.send(connection, pending, library.video(clip.id)) { percent ->
                 Session.publish(Status(Phase.SENDING, clip.id, progress = percent))
                 if (percent % 5 == 0) updateNotice(notice(true))
             }
-            val sent = clip.copy(sentTo = connection.target.project)
-            library.save(sent)
-            finishTask("Sent to " + connection.target.project, sent)
+            val sent = library.markSent(pending, connection.displayName)
+            finishTask("Sent to " + connection.displayName, sent)
         } catch (error: Exception) {
             finishTask(failureMessage(error) + " Your copy is on this device.", clip)
         }

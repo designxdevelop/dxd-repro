@@ -146,6 +146,23 @@ internal fun Context.control(
     }
 }
 
+internal val Connection.description get() = "$displayName · ${target.action} · ${endpoint.origin}"
+
+internal fun Context.workspaceRow(entry: Connection, checked: Boolean? = null, choose: () -> Unit) = row().apply {
+    val picker = checked == null
+    press(if (picker) "Send to ${entry.description}" else entry.description,
+        if (picker) surface() else surface(Color.TRANSPARENT, 8, null), choose)
+    pad(12, 12)
+    isSelected = checked == true
+    put(column().apply {
+        put(label(entry.displayName, 15f, bold = true))
+        put(label(entry.target.action, 13f, MUTED), top = 4)
+        put(label(entry.endpoint.origin, 12f, MUTED), top = 3)
+    }, 0, WRAP, 1f)
+    if (picker) put(icon(Symbol.DOWN, MUTED), 18, 18, left = 8)
+    else if (isSelected) put(icon(Symbol.CHECK, CORAL), 21, 21, left = 8)
+}
+
 /** A display-density version of the web recorder's idle trace, never a microphone measurement. */
 internal class Signal(context: Context) : View(context) {
     private val brush = Paint(Paint.ANTI_ALIAS_FLAG)

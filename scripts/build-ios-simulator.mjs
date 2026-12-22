@@ -8,8 +8,9 @@ import { fileURLToPath } from 'node:url'
 
 if (process.platform !== 'darwin') throw new Error('Build the iOS Simulator app on macOS with Xcode installed.')
 process.chdir(fileURLToPath(new URL('../', import.meta.url)))
-const version = process.env.REPRO_VERSION ?? '0.1.3'
-if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error('REPRO_VERSION must be a three-part numeric version.')
+const { version } = JSON.parse(await readFile('package.json', 'utf8'))
+assert.match(version, /^\d+\.\d+\.\d+$/)
+if (process.env.REPRO_VERSION) assert.equal(process.env.REPRO_VERSION, version, 'Unexpected release version')
 const archive = `Repro-${version}-iOS-Simulator.zip`
 const checks = resolve('artifacts/.checks')
 const releases = resolve('artifacts/releases')
@@ -61,7 +62,7 @@ try {
   execFileSync('xcodebuild', [
     '-quiet', '-project', 'ios/Repro.xcodeproj', '-scheme', 'Repro', '-configuration', 'Release',
     '-sdk', 'iphonesimulator', '-destination', 'generic/platform=iOS Simulator', '-derivedDataPath', derived,
-    'ARCHS=arm64 x86_64', 'ONLY_ACTIVE_ARCH=NO', 'IPHONEOS_DEPLOYMENT_TARGET=18.0', `MARKETING_VERSION=${version}`,
+    'ARCHS=arm64 x86_64', 'ONLY_ACTIVE_ARCH=NO', 'IPHONEOS_DEPLOYMENT_TARGET=18.0',
     'CODE_SIGNING_ALLOWED=NO', 'DEVELOPMENT_TEAM=', 'GCC_GENERATE_DEBUGGING_SYMBOLS=NO', 'build',
   ], { cwd: work, env, stdio: 'inherit' })
   await cp(join(derived, 'Build/Products/Release-iphonesimulator', app), join(stage, app), { recursive: true })

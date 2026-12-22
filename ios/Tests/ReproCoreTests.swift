@@ -5,6 +5,127 @@ import Testing
 private let secret = String(repeating: "A", count: 41) + "_-"
 private let validLink = "repro://pair?v=1&origin=https%3A%2F%2F192.168.4.21%3A4320&code=pc_" + secret
 
+private func pairing(_ project: String, _ token: String, _ action: Destination = .draft) throws -> Connection {
+    Connection(id: UUID(), origin: try PairLink(validLink).origin, pin: String(repeating: "a", count: 64),
+               token: "rc_" + String(repeating: token, count: 43),
+               target: Target(project: project, destination: action, apply: false, astra: false))
+}
+
+@Test func migratesOneKeyAndRetainsIndependentProjectsAndActionsAfterRelaunch() throws {
+    let old = try pairing("Cart", "A")
+    let api = try pairing("API", "B")
+    let mcp = try pairing("Cart", "C", .mcp)
+    let consent = SendConsent(generation: UUID(), connection: old.id)
+    let clip = Clip(id: UUID(), created: Date(), info: ClipInfo(title: "Checkout"), durationMs: 500,
+                    pendingGeneration: consent.generation)
+    var saved = try SavedConnections(keychainData: JSONEncoder().encode(old))
+    #expect(saved.selectedID == old.id)
+    #expect(clip.shouldSend(using: consent, connection: saved.selectedID))
+    saved.add(api)
+    saved.add(mcp)
+    #expect(!clip.shouldSend(using: consent, connection: saved.selectedID))
+    saved.select(api.id)
+    saved = try SavedConnections(keychainData: JSONEncoder().encode(saved))
+    #expect(saved.entries.map(\.id) == [old.id, api.id, mcp.id])
+    #expect(saved.selected?.token == api.token)
+    #expect(saved.connection(old.id)?.pin == old.pin)
+    #expect(saved.destination(for: clip, choice: mcp.id)?.target.destination == .mcp)
+    #expect(saved.destination(for: clip, choice: nil)?.id == api.id)
+    saved.remove(old.id)
+    #expect(saved.selectedID == api.id)
+    #expect(saved.destination(for: clip, choice: old.id) == nil)
+    saved.remove(api.id)
+    #expect(saved.selectedID == mcp.id)
+    saved.remove(mcp.id)
+    #expect(saved.entries.isEmpty && saved.selected == nil)
+}
+
+@Test func rejectsCorruptOrAmbiguousSavedConnections() throws {
+    let entry = try pairing("Cart", "A")
+    let object = try JSONSerialization.jsonObject(with: JSONEncoder().encode(entry))
+    for data in [
+        try JSONSerialization.data(withJSONObject: ["entries": [object, object], "selectedID": entry.id.uuidString]),
+        try JSONSerialization.data(withJSONObject: ["entries": [object], "selectedID": UUID().uuidString]),
+        try JSONEncoder().encode(pairing("Cart", "?")),
+        try JSONEncoder().encode(pairing("", "A")),
+    ] {
+        #expect(throws: ReproError.self) { try SavedConnections(keychainData: data) }
+    }
+}
+
+@Test func repeatedPairingsKeepIndependentKeysAndStableLabels() throws {
+    var saved = SavedConnections()
+    let first = try pairing("Cart", "A")
+    let second = try pairing("Cart", "B")
+    let otherAction = try pairing("Cart", "C", .mcp)
+    saved.add(first)
+    saved.add(second)
+    saved.add(otherAction)
+    #expect(saved.entries.map(\.displayName) == ["Cart", "Cart (2)", "Cart"])
+    saved.remove(first.id)
+    saved.select(second.id)
+    let restored = try SavedConnections(keychainData: JSONEncoder().encode(saved))
+    #expect(restored.selected?.displayName == "Cart (2)")
+    #expect(restored.selected?.target.project == "Cart")
+    #expect(restored.selected?.token == second.token)
+}
+
+@Test func turningOffAutomaticSendingWhileUploadingStopsTheNextTake() throws {
+    let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let library = try Library(root: dir)
+    let policy = SendConsent(generation: UUID(), connection: UUID())
+    try library.setConsent(policy)
+    for _ in 0..<2 {
+        let take = try library.begin()
+        try Data([1]).write(to: take.video)
+        try library.publish(take, seconds: 3)
+    }
+    let clips = try library.list()
+    let first = try #require(clips.last)
+    let next = try #require(clips.first)
+    try library.save(first.preparingUpload(to: policy.connection))
+    #expect(next.shouldSend(using: library.consent, connection: policy.connection))
+    try library.setConsent(nil)
+    #expect(try library.list().allSatisfy { !$0.shouldSend(using: library.consent, connection: policy.connection) })
+    #expect(try library.list().first { $0.id == first.id }?.attemptedConnection == policy.connection)
+}
+
+@Test func retriesStayWithTheOriginalGrantEvenAfterSwitchingOrDisconnecting() throws {
+    let a = try pairing("Cart", "A")
+    let b = try pairing("API", "B")
+    let dir = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    let library = try Library(root: dir)
+    let policy = SendConsent(generation: UUID(), connection: a.id)
+    try library.setConsent(policy)
+    let take = try library.begin()
+    try Data([1]).write(to: take.video)
+    let original = try library.publish(take, seconds: 2)
+    try library.save(original.preparingUpload(to: a.id))
+    let clip = try #require(Library(root: dir).list().first)
+    var saved = SavedConnections()
+    saved.add(a)
+    saved.add(b)
+    #expect(clip.pendingGeneration == nil && clip.failed)
+    #expect(!clip.shouldSend(using: policy, connection: a.id))
+    #expect(saved.destination(for: clip, choice: nil)?.id == a.id)
+    #expect(try clip.preparingUpload(to: a.id).id == original.id)
+    #expect(throws: ReproError.self) { try clip.preparingUpload(to: b.id) }
+    saved.remove(a.id)
+    #expect(saved.destination(for: clip, choice: nil) == nil)
+    #expect(saved.destination(for: clip, choice: b.id)?.id == b.id)
+    var rerouted = try clip.preparingUpload(to: b.id, confirmedReroute: true)
+    #expect(rerouted.attemptedConnection == b.id && rerouted.id == clip.id)
+    rerouted.sentTo = "API"
+    #expect(throws: ReproError.self) { try rerouted.preparingUpload(to: b.id) }
+    var legacy = original
+    legacy.failed = true
+    let restored = try JSONDecoder().decode(Clip.self, from: JSONEncoder().encode(legacy))
+    #expect(saved.destination(for: restored, choice: nil) == nil)
+    #expect(restored.needsRerouteWarning(to: b.id))
+}
+
 @Test func acceptsEncodedLinksAndBindsCredentialsToOneOrigin() throws {
     let pin = PairLink.fingerprint(Data("abc".utf8))
     #expect(pin == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")

@@ -3,12 +3,12 @@
 Once the settings below are in place, run this from a clean checkout of `main` matching `origin/main`. Use a stable version higher than the current one. Minor and patch must each be at most 999.
 
 ```sh
-npm run release -- 0.1.5
+npm run release -- 1.1.1
 ```
 
-Append `--dry-run` to check the proposed version, manifests, branch, remote and tag without writing anything. The real command bumps the root and Windows manifests and lockfiles, updates Android's version name and increments its version code, commits those files and atomically pushes main and the annotated tag. It returns after Git accepts the push. Follow [Release Repro](https://github.com/designxdevelop/dxd-repro/actions/workflows/release.yml) for the publishing result.
+Append `--dry-run` to check the proposed version, manifests, branch, remote and tag without writing anything. One release sets the same public version for Mac, Windows, Web, the Codex plugin, Android and iPhone, including its broadcast extension. It advances the Android version code and iPhone build number independently. The command commits the changes and atomically pushes main and the annotated tag. Follow [Release Repro](https://github.com/designxdevelop/dxd-repro/actions/workflows/release.yml) for the publishing result.
 
-Use `npm run release -- 0.1.6 --desktop` with the next available version to ship only Mac and Windows. The tag has a `-desktop` suffix. Both desktop apps and their update feeds use the numeric version. The source ZIP follows that tag. Android’s version and the mobile and standalone Web downloads stay unchanged. Use a higher version for the next release of either kind.
+For a store release, build the [iPhone archive](../ios/README.md) and [Google Play bundle](../android/README.md) from that same tag. Store review and publication are separate. Check the store build counters before submitting, especially if a previous release needed a rebuild. Keep the public version unchanged when retrying the same release with a new internal build number.
 
 A push to main runs tests. A matching stable `v*` tag on main starts the release. No GitHub Release entry is needed. The workflow checks configuration before building, signs the Windows installer and Android APK, signs and notarizes the Apple silicon Mac app, and builds Web and iOS Simulator ZIPs. The Simulator build prefers Xcode 27 and can use the runner’s default SDK for the simulator-only import path. It cannot be installed on an iPhone.
 
@@ -43,7 +43,7 @@ gh variable set SPARKLE_PUBLIC_KEY --body "$("$keys" --account dev.repro.menubar
 
 ## Delivery and retries
 
-The workflow verifies the desktop feeds against the final signed files and checks the site in a separate checkout. It uploads immutable, versioned files, pushes updated download links and the source ZIP to the site, then waits for the deployed page. It compares public SHA-256 digests before replacing the uncached `latest.yml` and `appcast.xml` feeds. The two feeds publish separately. If one fails, the other may already be live.
+The workflow verifies both desktop feeds against the final signed files and checks the site in a separate checkout. It uploads immutable files and updates the site. It waits for the Mac, Windows and Android links to point to the new version, then checks the public SHA-256 digest of every download, including the unlisted Web, Simulator and source archives. It replaces the uncached `latest.yml` and `appcast.xml` feeds separately. If one fails, the other may already be live.
 
 Windows installer users on 0.1.4 or later can receive updates. Portable Windows and older Mac users must install an updater-enabled build manually once. Web, Android and iOS Simulator downloads remain manual.
 

@@ -4,6 +4,7 @@ import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
 import android.content.Intent
+import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.media.projection.MediaProjectionManager
@@ -21,6 +22,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.view.WindowCompat
+import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -30,9 +32,18 @@ class MainActivity : ComponentActivity() {
     internal val library by lazy { Library(this) }
     private val vault by lazy { Vault(this) }
     private val settings by lazy { getSharedPreferences("preferences", MODE_PRIVATE) }
-    internal var connection: Connection? = null
+    internal var saved = SavedConnections()
+        private set
+    private val connection get() = saved.selected
+    internal var choice: String? = null
+        private set
     internal var selected: String? = null
+        set(value) {
+            if (field != value) choice = null
+            field = value
+        }
     internal var video: VideoView? = null
+    internal var refreshDestination: (() -> Unit)? = null
     private lateinit var page: ScrollView
     private var timer: TextView? = null
     private var detailPosition = 0
@@ -43,6 +54,17 @@ class MainActivity : ComponentActivity() {
     private var pairing = false
     private var exportId: String? = null
     private var dialog: AlertDialog? = null
+    private var chooser: AlertDialog? = null
+    // A pairing request can finish after a configuration change or in another visible activity.
+    private val reloadWorkspaces = Runnable {
+        if (lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED) && !pairing) {
+            showWorkspaces(vault.read() ?: SavedConnections())
+        }
+    }
+    private val workspaceListener = SharedPreferences.OnSharedPreferenceChangeListener { _, _ ->
+        page.removeCallbacks(reloadWorkspaces)
+        page.post(reloadWorkspaces)
+    }
 
     private val permissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         if (mic && checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -59,7 +81,7 @@ class MainActivity : ComponentActivity() {
                 .putExtra(RecorderService.GRANT, result.data)
                 .putExtra(RecorderService.MIC, mic)
                 .putExtra(RecorderService.BINDING, connection?.binding())
-                .putExtra(RecorderService.AUTO, connection?.auto == true))
+                .putExtra(RecorderService.AUTO, connection?.consent))
         }
     }
     private val export = registerForActivityResult(ActivityResultContracts.CreateDocument("video/mp4")) { uri ->
@@ -94,6 +116,7 @@ class MainActivity : ComponentActivity() {
         setContentView(page)
         mic = settings.getBoolean("mic", false)
         selected = savedInstanceState?.getString("selected")
+        choice = savedInstanceState?.getString("choice")
         exportId = savedInstanceState?.getString("export")
         pendingReview = savedInstanceState?.getBoolean("review") == true
         detailPosition = savedInstanceState?.getInt("position") ?: 0
@@ -127,13 +150,13 @@ class MainActivity : ComponentActivity() {
         intent.removeExtra(RecorderService.CLIP)
         if (clipId != null && validId(clipId)) selected = clipId
         if (link != null && intent.action == Intent.ACTION_VIEW) {
-            connection = vault.read()
             offerPair(link)
         }
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putString("selected", selected)
+        outState.putString("choice", choice)
         outState.putString("export", exportId)
         outState.putBoolean("review", pendingReview)
         outState.putInt("position", video?.currentPosition ?: detailPosition)
@@ -142,12 +165,16 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        connection = vault.read()
-        render()
+        vault.observe(workspaceListener)
+        val current = vault.read()
+        if (current == null) message("Couldn’t read saved workspaces. Unlock your phone and tap Pair workspace to retry.")
+        showWorkspaces(current ?: SavedConnections(), forceRender = true)
         page.post(tick)
     }
 
     override fun onStop() {
+        vault.stopObserving(workspaceListener)
+        page.removeCallbacks(reloadWorkspaces)
         page.removeCallbacks(tick)
         video?.let { detailPosition = it.currentPosition; it.stopPlayback() }
         super.onStop()
@@ -229,13 +256,18 @@ class MainActivity : ComponentActivity() {
         export.launch("Repro-" + clip.id.take(8) + ".mp4")
     }
 
-    internal fun confirmSend(clip: Clip) {
-        val paired = connection ?: return pairingDialog()
+    internal fun confirmSend(clip: Clip, paired: Connection) {
+        if (Session.state.busy || pairing) return
         val dest = paired.target
-        ask(dest.action + "?", "Send the video, any narration, title, notes and markers to ${dest.project} at ${paired.endpoint.origin}?\n\n${dest.explanation}",
-            dest.action) {
+        val rerouting = clip.reroutingTo(paired.id)
+        val warning = if (rerouting) "$REROUTE_WARNING\n\n" else ""
+        ask(if (rerouting) "Change upload destination?" else dest.action + "?",
+            "$warning${dest.action} · ${paired.displayName}\n${paired.endpoint.origin}\n\nSend the video, any narration, title, notes and markers?\n\n${dest.explanation}",
+            if (rerouting) "Send anyway" else dest.action) {
+            choice = null
             launchTask(RecorderService.action(this, RecorderService.SEND)
                 .putExtra(RecorderService.BINDING, paired.binding())
+                .putExtra(RecorderService.CONFIRMED_PREVIOUS, clip.attemptedConnection.takeIf { rerouting })
                 .putExtra(RecorderService.CLIP, clip.id))
         }
     }
@@ -251,19 +283,90 @@ class MainActivity : ComponentActivity() {
             .setPositiveButton("Got it", null).show()
     }
 
-    internal fun pairingDialog() {
+    internal fun pairingDialog(clip: Clip? = null) {
         if (Session.state.busy || pairing) return
-        val paired = connection
-        if (paired != null) {
-            val dest = paired.target
-            ask(dest.project, "${paired.endpoint.origin}\n${dest.action}\n\n${dest.explanation}\n\nDisconnecting stops future sends from this device. Your local recordings stay here.",
-                "Disconnect") {
-                runCatching { vault.clear() }.onFailure { message("Couldn’t remove the connection.") }
-                connection = vault.read()
-                render()
-            }
-            return
+        if (!checkWorkspaces()) return
+        if (saved.entries.isEmpty()) return addWorkspace()
+        val active = if (clip == null) connection else saved.destination(clip, choice)
+        val list = column().apply { pad(12, 8) }
+        val hint = when {
+            clip != null -> "Choose a workspace for this recording only."
+            connection?.auto == true -> "Switching or pairing a workspace turns off automatic sending."
+            else -> "Choose a default. You can change it for individual recordings."
         }
+        list.put(label(hint, 14f, MUTED), left = 12, right = 12, bottom = 8)
+        for (entry in saved.entries) {
+            val item = row()
+            item.put(workspaceRow(entry, entry.id == active?.id) {
+                dialog?.dismiss()
+                if (clip == null) {
+                    if (entry.id != connection?.id) updateWorkspaces { it.select(entry.id) }
+                } else {
+                    choice = entry.id
+                    refreshDestination?.invoke()
+                }
+            }, 0, WRAP, 1f)
+            if (clip == null) item.put(control("Disconnect ${entry.description}", Symbol.TRASH, plain = true, iconOnly = true) {
+                dialog?.dismiss()
+                ask("Disconnect this workspace?",
+                    "Remove ${entry.displayName} (${entry.target.action}) at ${entry.endpoint.origin} from this phone? Your other workspaces and recordings stay here.",
+                    "Disconnect") { updateWorkspaces { it.remove(entry.id) } }
+            }, 48, 48)
+            list.put(item)
+            list.put(View(this).apply { setBackgroundColor(EDGE) }, MATCH, 1, left = 12, right = 12)
+        }
+        list.put(control(if (clip == null) "Pair another workspace" else "Manage workspaces", Symbol.LINK, plain = true) {
+            dialog?.dismiss()
+            if (clip == null) addWorkspace() else pairingDialog()
+        }, MATCH, 48, top = 6)
+        dialog = AlertDialog.Builder(this).setTitle(if (clip == null) "Workspaces" else "Send to")
+            .setView(ScrollView(this).apply { addView(list) })
+            .setNegativeButton(if (clip == null) "Done" else "Cancel", null).show()
+        chooser = dialog
+        chooser?.setOnDismissListener { if (it === chooser) chooser = null }
+    }
+
+    private fun showWorkspaces(next: SavedConnections, forceRender: Boolean = false) {
+        val changed = saved.selectedId != next.selectedId || saved.selected?.consent != next.selected?.consent ||
+            saved.entries.map { it.id } != next.entries.map { it.id }
+        saved = next
+        if (changed) chooser?.dismiss()
+        // A removed one-off choice stays unresolved so a different pairing is never substituted.
+        if (forceRender) render() else if (changed) refreshDestination?.invoke() ?: render()
+    }
+
+    private fun checkWorkspaces(): Boolean {
+        val current = vault.read()
+        if (current != null) {
+            showWorkspaces(current)
+            return true
+        }
+        val reset = vault.recovery()
+        if (reset == null) {
+            message("Couldn’t read saved workspaces. Unlock your phone and try again.")
+        } else {
+            ask("Reset saved workspaces?",
+                "Repro can’t read your saved pairings. Reset removes every pairing on this phone and turns off automatic sending. Your recordings and notes stay here. You’ll need to pair again.",
+                "Reset pairings") {
+                runCatching { reset() }.onSuccess {
+                    showWorkspaces(it)
+                    message(if (it.entries.isEmpty()) "Pairings reset. Pair using a fresh link." else "Saved workspaces recovered.")
+                }.onFailure { message("Couldn’t reset pairings. Unlock your phone and try again.") }
+            }
+        }
+        return false
+    }
+
+    private fun updateWorkspaces(change: (SavedConnections) -> SavedConnections) {
+        if (Session.state.busy || pairing) return
+        val current = runCatching { vault.update(change) }.getOrElse {
+            message("Couldn’t update saved workspaces.")
+            vault.read() ?: SavedConnections()
+        }
+        showWorkspaces(current)
+    }
+
+    private fun addWorkspace() {
         val input = EditText(this).apply {
             hint = "Paste pairing link"
             isSingleLine = true
@@ -285,20 +388,26 @@ class MainActivity : ComponentActivity() {
 
     private fun offerPair(value: String) {
         if (Session.state.busy || pairing) return message("Finish your current task before pairing.")
-        if (connection != null) return message("Disconnect your current workspace before pairing another.")
         val link = runCatching { PairLink.parse(value) }.getOrNull() ?: return message("Invalid pairing link. Copy a fresh link from Repro.")
+        if (!checkWorkspaces()) return
         dialog?.dismiss()
         val trust = if (link.endpoint.pin == null) "" else "\n\nPrivate certificate · " + link.endpoint.pin.take(16) + "…"
-        ask("Pair this device?", "${link.endpoint.origin}\n\nOnly pair with your own Repro workspace. Recordings won’t be sent automatically.$trust", "Pair") {
+        val info = if (connection == null) "Recordings won’t be sent automatically."
+            else "This becomes your default. Other workspaces stay saved and automatic sending turns off."
+        ask("Pair this device?", "${link.endpoint.origin}\n\nOnly pair with your own Repro workspace. $info$trust", "Pair") {
             pairing = true
             render()
             lifecycleScope.launch {
-                val result = withContext(Dispatchers.IO) { runCatching { CaptureApi().pair(link).also(vault::save) } }
+                val result = withContext(Dispatchers.IO) {
+                    runCatching {
+                        val entry = CaptureApi().pair(link)
+                        vault.update { it.add(entry) }
+                    }
+                }
                 pairing = false
-                connection = result.getOrNull()
-                render()
+                showWorkspaces(vault.read() ?: SavedConnections(), forceRender = true)
                 result.onFailure { message(failureMessage(it)) }
-                result.onSuccess { message("Paired with " + it.target.project + " · " + it.target.action) }
+                result.getOrNull()?.selected?.let { message("Paired with " + it.displayName + " · " + it.target.action) }
             }
         }
     }
@@ -311,19 +420,13 @@ class MainActivity : ComponentActivity() {
                 box.dismiss()
                 if (paired == null) {
                     if (index == 1) pairingDialog()
-                } else if (index == 0) saveAuto(paired, false)
+                } else if (index == 0) updateWorkspaces { it.automatic(paired.id, false) }
                 else {
                     val target = paired.target
-                    ask("Send every new recording?", "When you stop recording, Repro will send each new video, any narration, title, notes and markers to ${target.project} at ${paired.endpoint.origin}. A copy stays on this device.\n\n${target.explanation}",
-                        "Enable automatic send") { saveAuto(paired, true) }
+                    ask("Send every new recording?", "When you stop recording, Repro will send each new video, any narration, title, notes and markers to ${paired.displayName} at ${paired.endpoint.origin}. A copy stays on this device.\n\n${target.explanation}",
+                        "Enable automatic send") { updateWorkspaces { it.automatic(paired.id, true) } }
                 }
             }.setNegativeButton("Cancel", null).show()
-    }
-
-    private fun saveAuto(paired: Connection, enabled: Boolean) {
-        runCatching { vault.save(paired.automatic(enabled)) }.onFailure { message("Couldn’t save this setting.") }
-        connection = vault.read()
-        render()
     }
 
     private fun render() {
@@ -336,11 +439,12 @@ class MainActivity : ComponentActivity() {
         }
         video?.stopPlayback()
         video = null
+        refreshDestination = null
         timer = null
         val clip = selected?.let(library::get)
         if (clip == null) selected = null
         val content = column()
-        if (clip != null && !status.busy) detail(content, clip, detailPosition)
+        if (clip != null && !status.busy && !pairing) detail(content, clip, detailPosition)
         else home(content, status)
         content.setPadding(0, 0, 0, dp(34))
         page.removeAllViews()
@@ -357,9 +461,10 @@ class MainActivity : ComponentActivity() {
             put(ImageView(this@MainActivity).apply { setImageResource(R.drawable.ic_repro) }, 29, 29)
             put(label("Repro", 21f, bold = true), WRAP, left = 3)
             put(label(" / ", 18f, EDGE), WRAP, left = 5)
-            put(label(paired?.target?.project ?: "This device", 13f, MUTED).single(), 0, WRAP, 1f, left = 3)
-            put(control(if (paired == null) "Pair workspace" else "Manage pairing", Symbol.LINK, plain = true, iconOnly = true,
-                perform = if (busy) null else ::pairingDialog), 44, 48)
+            put(control(paired?.displayName ?: "Pair workspace", Symbol.LINK, plain = true, selector = true,
+                perform = if (busy) null else { { pairingDialog() } }).apply {
+                if (paired != null) contentDescription = "Manage workspaces. Default is ${paired.description}"
+            }, 0, 48, 1f, left = 3)
             put(control("Recording help", Symbol.HELP, plain = true, iconOnly = true, perform = ::help), 40, 48)
         }, MATCH, 64)
         content.put(View(this).apply { setBackgroundColor(0xff28282a.toInt()) }, MATCH, 1)

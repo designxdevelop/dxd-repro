@@ -84,4 +84,4 @@ Read the [test guide](CONTRIBUTING.md), [privacy and security notes](SECURITY.md
 
 ## Releasing
 
-After [one-time signing and hosting setup](docs/releasing.md), run `npm run release -- 0.1.5` from clean, current `main`, substituting the next version. Append `--dry-run` to check the version and Git state without making changes.
+After [one-time signing and hosting setup](docs/releasing.md), run `npm run release -- 1.1.1` from clean, current `main`, substituting the next version. This sets one public version across all apps. Append `--dry-run` to check the version and Git state without making changes.

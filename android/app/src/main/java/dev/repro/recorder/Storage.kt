@@ -1,28 +1,40 @@
 package dev.repro.recorder
 
+import android.app.KeyguardManager
 import android.content.Context
+import android.content.SharedPreferences
 import android.media.MediaMetadataRetriever
+import android.os.UserManager
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.File
 import java.security.KeyStore
 import java.util.Base64
+import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
+// Only a persistent data or key failure in the exact store the user reviewed is eligible for reset.
+internal fun canResetPairings(unlocked: Boolean, original: Any, current: Any?, error: Throwable?) =
+    unlocked && current == original && (error is AEADBadTagException || error is KeyPermanentlyInvalidatedException ||
+        error is JSONException || error is ClassCastException || error is IllegalArgumentException)
+
 /** A credential never enters a notification, activity state, or an unencrypted preference. */
-internal class Vault(context: Context) {
+internal class Vault(private val context: Context) {
     private val prefs = context.getSharedPreferences("pairing", Context.MODE_PRIVATE)
     private val alias = "dev.repro.capture.v1"
 
     private fun keys() = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
 
-    private fun key(): SecretKey {
+    private fun key(create: Boolean): SecretKey {
         val existing = keys().getKey(alias, null) as? SecretKey
         if (existing != null) return existing
+        require(create) // Never replace a missing key while trying to read existing credentials.
         return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
             init(KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
                 .setKeySize(256)
@@ -33,28 +45,61 @@ internal class Vault(context: Context) {
         }
     }
 
-    fun save(connection: Connection) {
-        val payload = connection.target.toJson().put("origin", connection.endpoint.origin)
-            .put("pin", connection.endpoint.pin).put("token", connection.token).put("auto", connection.auto)
+    private fun save(saved: SavedConnections) {
+        if (saved.entries.isEmpty()) {
+            check(prefs.edit().remove("sealed").commit())
+            keys().deleteEntry(alias)
+            return
+        }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, key())
+        cipher.init(Cipher.ENCRYPT_MODE, key(create = true))
         require(cipher.iv.size == 12)
-        val sealed = cipher.iv + cipher.doFinal(payload.toString().toByteArray(Charsets.UTF_8))
+        val sealed = cipher.iv + cipher.doFinal(saved.payload().toString().toByteArray(Charsets.UTF_8))
         check(prefs.edit().putString("sealed", Base64.getEncoder().encodeToString(sealed)).commit())
     }
 
-    fun read(): Connection? = runCatching {
-        val sealed = Base64.getDecoder().decode(prefs.getString("sealed", null) ?: return null)
+    private fun load(): SavedConnections {
+        val sealed = Base64.getDecoder().decode(prefs.getString("sealed", null) ?: return SavedConnections())
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, sealed, 0, 12))
+        cipher.init(Cipher.DECRYPT_MODE, key(create = false), GCMParameterSpec(128, sealed, 0, 12))
         val json = JSONObject(String(cipher.doFinal(sealed, 12, sealed.size - 12), Charsets.UTF_8))
-        Connection(Endpoint(json.getString("origin"), json.opt("pin") as? String), json.getString("token"),
-            Target.read(json), json.getBoolean("auto"))
-    }.getOrNull()
+        val saved = SavedConnections.read(json)
+        if (!json.has("entries")) save(saved) // Persist generated IDs before any service can depend on them.
+        return saved
+    }
 
-    fun clear() {
-        check(prefs.edit().clear().commit())
-        keys().deleteEntry(alias)
+    // All activities and the service use the same SharedPreferences instance in this process.
+    fun read(): SavedConnections? = synchronized(prefs) { runCatching { load() }.getOrNull() }
+
+    fun update(change: (SavedConnections) -> SavedConnections): SavedConnections = synchronized(prefs) {
+        // Don't replace an unreadable vault or overwrite a simultaneous pairing with a stale snapshot.
+        change(load()).also(::save)
+    }
+
+    fun observe(listener: SharedPreferences.OnSharedPreferenceChangeListener) =
+        prefs.registerOnSharedPreferenceChangeListener(listener)
+
+    fun stopObserving(listener: SharedPreferences.OnSharedPreferenceChangeListener) =
+        prefs.unregisterOnSharedPreferenceChangeListener(listener)
+
+    private fun unlocked() = context.getSystemService(UserManager::class.java)?.isUserUnlocked == true &&
+        context.getSystemService(KeyguardManager::class.java)?.isDeviceLocked == false
+
+    /** Only the user can invoke this action after confirming the loss of the unreadable pairings. */
+    fun recovery(): (() -> SavedConnections)? = synchronized(prefs) {
+        val original = prefs.all["sealed"] ?: return null
+        fun eligible(error: Throwable?) = canResetPairings(unlocked(), original, prefs.all["sealed"], error)
+        if (!unlocked() || !eligible(runCatching { load() }.exceptionOrNull())) return null
+        val confirm = {
+            synchronized(prefs) {
+                check(unlocked() && prefs.all["sealed"] == original)
+                runCatching { load() }.getOrElse {
+                    check(eligible(it))
+                    SavedConnections().also(::save)
+                }
+            }
+        }
+        confirm
     }
 }
 
@@ -74,15 +119,43 @@ internal class Library(context: Context) {
         Clip.read(prefs.getString(id, null) ?: return null).takeIf { it.id == id && video(id).isFile }
     }.getOrNull()
 
-    fun save(clip: Clip) {
-        prefs.edit().putString(clip.id, clip.json()).apply()
+    fun edit(clip: Clip) = synchronized(prefs) {
+        val current = get(clip.id) ?: return@synchronized
+        // A stale detail view must never clear a receipt or an in-flight attempt.
+        val edited = current.copy(title = clip.title, notes = clip.notes)
+        prefs.edit().putString(clip.id, edited.json()).apply()
     }
 
-    fun delete(clip: Clip): Boolean {
+    fun prepareUpload(clip: Clip, connection: String, confirmedPrevious: String?): Clip = synchronized(prefs) {
+        val current = get(clip.id)
+        if (current != clip) throw CaptureFailure("This recording changed. Check it before sending.")
+        val pending = runCatching { current.preparingUpload(connection, confirmedPrevious) }.getOrElse {
+            if (current.reroutingTo(connection) && current.attemptedConnection != confirmedPrevious) {
+                throw CaptureFailure("Check the previous upload before sending to another workspace.")
+            }
+            throw CaptureFailure("Shorten the title or notes before sending.")
+        }
+        // Commit before any network request, including when auto-send started the transfer.
+        if (!prefs.edit().putString(pending.id, pending.json()).commit()) {
+            throw CaptureFailure("Couldn’t save the upload details. Free up some space and try again.")
+        }
+        pending
+    }
+
+    fun markSent(clip: Clip, project: String): Clip = synchronized(prefs) {
+        val current = get(clip.id) ?: throw CaptureFailure("The recording was removed during upload.")
+        val sent = current.copy(sentTo = project)
+        if (!prefs.edit().putString(sent.id, sent.json()).commit()) {
+            throw CaptureFailure("The workspace accepted this recording. Couldn’t save the receipt.")
+        }
+        sent
+    }
+
+    fun delete(clip: Clip): Boolean = synchronized(prefs) {
         if (!video(clip.id).delete()) return false
         prefs.edit().remove(clip.id).apply()
         thumbnail(clip.id).delete()
-        return true
+        true
     }
 
     /** A process can exit after MediaRecorder finalizes the file but before its index entry is committed. */

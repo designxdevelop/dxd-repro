@@ -23,7 +23,6 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.version }}
       tag: ${{ steps.version.outputs.tag }}
-      desktop: ${{ steps.version.outputs.desktop }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -44,13 +43,10 @@ jobs:
             test "$GITHUB_REF" = refs/heads/main
             tag="$RETRY_TAG"
           fi
-          if [[ "$tag" == "v$version-desktop" ]]; then
-            echo "desktop=true" >> "$GITHUB_OUTPUT"
-          else
-            test "$tag" = "v$version"
-            grep -Fq "versionName = \"$version\"" android/app/build.gradle.kts
-            echo "desktop=false" >> "$GITHUB_OUTPUT"
-          fi
+          test "$tag" = "v$version"
+          grep -Fxq "MARKETING_VERSION = $version" ios/Config/Repro.xcconfig
+          grep -Fq "versionName = \"$version\"" android/app/build.gradle.kts
+          test "$(node -p 'require("./plugins/repro/plugin.json").version')" = "$version"
           if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
             git merge-base --is-ancestor "refs/tags/$tag" HEAD
             # Never publish changed product code under a previous version.
@@ -64,9 +60,9 @@ jobs:
           NEED_AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID != '' }}
           NEED_AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID != '' }}
           NEED_AZURE_SUBSCRIPTION_ID: ${{ secrets.AZURE_SUBSCRIPTION_ID != '' }}
-          NEED_REPRO_ANDROID_KEYSTORE_BASE64: ${{ steps.version.outputs.desktop == 'true' || secrets.REPRO_ANDROID_KEYSTORE_BASE64 != '' }}
-          NEED_REPRO_ANDROID_KEY_ALIAS: ${{ steps.version.outputs.desktop == 'true' || secrets.REPRO_ANDROID_KEY_ALIAS != '' }}
-          NEED_REPRO_ANDROID_STORE_PASSWORD: ${{ steps.version.outputs.desktop == 'true' || secrets.REPRO_ANDROID_STORE_PASSWORD != '' }}
+          NEED_REPRO_ANDROID_KEYSTORE_BASE64: ${{ secrets.REPRO_ANDROID_KEYSTORE_BASE64 != '' }}
+          NEED_REPRO_ANDROID_KEY_ALIAS: ${{ secrets.REPRO_ANDROID_KEY_ALIAS != '' }}
+          NEED_REPRO_ANDROID_STORE_PASSWORD: ${{ secrets.REPRO_ANDROID_STORE_PASSWORD != '' }}
           NEED_MAC_CERTIFICATE_BASE64: ${{ secrets.MAC_CERTIFICATE_BASE64 != '' }}
           NEED_MAC_CERTIFICATE_PASSWORD: ${{ secrets.MAC_CERTIFICATE_PASSWORD != '' }}
           NEED_ASC_KEY_BASE64: ${{ secrets.ASC_KEY_BASE64 != '' }}
@@ -79,7 +75,7 @@ jobs:
           NEED_AZURE_SIGNING_ACCOUNT: ${{ vars.AZURE_SIGNING_ACCOUNT != '' }}
           NEED_AZURE_SIGNING_ENDPOINT: ${{ vars.AZURE_SIGNING_ENDPOINT != '' }}
           NEED_AZURE_SIGNING_PROFILE: ${{ vars.AZURE_SIGNING_PROFILE != '' }}
-          NEED_REPRO_ANDROID_CERT_SHA256: ${{ steps.version.outputs.desktop == 'true' || vars.REPRO_ANDROID_CERT_SHA256 != '' }}
+          NEED_REPRO_ANDROID_CERT_SHA256: ${{ vars.REPRO_ANDROID_CERT_SHA256 != '' }}
           NEED_SPARKLE_PUBLIC_KEY: ${{ vars.SPARKLE_PUBLIC_KEY != '' }}
         run: |
           missing=$(env | sed -n 's/^NEED_\(.*\)=false$/\1/p')
@@ -99,7 +95,6 @@ jobs:
 
   platforms:
     needs: check
-    if: needs.check.outputs.desktop == 'false'
     uses: ./.github/workflows/build-platforms.yml
     with:
       version: ${{ needs.check.outputs.version }}
@@ -147,11 +142,6 @@ jobs:
 
   publish:
     needs: [check, windows, platforms, mac]
-    if: >-
-      !cancelled() && needs.check.result == 'success' &&
-      needs.windows.result == 'success' && needs.mac.result == 'success' &&
-      (needs.platforms.result == 'success' ||
-       (needs.check.outputs.desktop == 'true' && needs.platforms.result == 'skipped'))
     runs-on: ubuntu-latest
     timeout-minutes: 40
     env:

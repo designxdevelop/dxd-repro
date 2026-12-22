@@ -66,7 +66,7 @@ async function publish(version, source, names) {
   }
   for (let attempt = 0; attempt < 60; attempt++) {
     const page = await fetch(site, { signal: AbortSignal.timeout(20000) })
-    if (page.ok && (await page.text()).includes(source)) break
+    if (page.ok && hasCurrentDownloads(await page.text(), version)) break
     if (attempt === 59) throw new Error('Site deployment timed out. Check dxd-2026 CI before retrying.')
     await delay(15000)
   }
@@ -78,18 +78,26 @@ async function publish(version, source, names) {
   }
 }
 
+// The public page links to GitHub for source. Poll the actual installer links
+// before checking all six files and the source archive by their direct URLs.
+export function hasCurrentDownloads(html, version) {
+  const { mac, windows, android } = filenames(version)
+  const links = new Set(Array.from(html.matchAll(/<a\s[^>]*?\bhref=["']([^"']+)["']/gi), match => match[1]))
+  return [mac, windows, android].every(name => links.has(downloads + name) ||
+    links.has(new URL(downloads + name).pathname))
+}
+
 if (import.meta.main) {
   const { version } = JSON.parse(readFileSync('package.json'))
   const tag = process.env.REPRO_RELEASE_TAG
-  const desktop = tag === 'v' + version + '-desktop'
-  if (!desktop && tag !== 'v' + version) throw new Error('Expected a matching version tag')
+  if (tag !== 'v' + version) throw new Error('Expected a matching version tag')
   const source = `repro-${version}-source.zip`
-  const names = Object.values(filenames(version, desktop))
+  const names = Object.values(filenames(version))
   for (const name of names) if (!statSync(file(name)).size) throw new Error('Empty artifact ' + name)
   validateFeeds(version, name => readFileSync(file(name)), process.env.SPARKLE_PUBLIC_KEY)
   if (process.argv[2] === 'prepare') {
     execFileSync('git', ['archive', '--format=zip', '--prefix=Repro/', '--output=' + file(source), 'refs/tags/' + tag])
-    prepareSite('site', dir, version, desktop)
+    prepareSite('site', dir, version)
   } else if (process.argv[2] === 'publish') {
     await publish(version, source, names)
   } else throw new Error('Expected prepare or publish')
