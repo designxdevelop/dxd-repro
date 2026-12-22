@@ -462,6 +462,19 @@ extension RecorderTests {
             #expect(view.url?.path == "/recordings/" + id)
             _ = try await view.evaluateJavaScript("document.querySelector('.back').click()")
             try await waitFor(".session-summary")
+            // Exercise the real HTTP sign-out, including the cookie notification
+            // from the loaded workspace back to the menu bar client.
+            try #require(await client.ownerCookie != nil)
+            _ = try await view.evaluateJavaScript("document.querySelector('.sidebar-tools button:last-child').click()")
+            try await waitFor("dialog .logout")
+            _ = try await view.evaluateJavaScript("document.querySelector('dialog .logout').click()")
+            try await waitFor(".sign-in")
+            for _ in 0..<200 {
+                if await client.ownerCookie == nil { break }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            #expect(await client.ownerCookie == nil)
+            await #expect(throws: WorkspaceError.self) { _ = try await client.fetch() }
             return
         }
         #expect(await !workspace.hasPendingWork())
@@ -635,6 +648,7 @@ extension RecorderTests {
         #expect(model.latest?.id == take.id)
         #expect(model.latest?.summary == "Ready for review")
         try await checkWorkspaceWindow(model, sample: sample, folder: f.folder, completedTake: take.id)
+        try await client.login(password)
         #expect(model.pending.isEmpty)
         var duplicate = take
         duplicate.isFinal = true

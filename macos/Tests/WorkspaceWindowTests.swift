@@ -87,11 +87,24 @@ struct WorkspaceWindowTests {
         let window = WorkspaceWindow(client: client, dataStore: store)
         defer { window.close() }
         await window.syncSignIn()
-        #expect(await client.ownerCookie?.value == "test")
-        await store.httpCookieStore.deleteCookie(session)
-        for _ in 0..<100 {
+        try #require(await client.ownerCookie?.value == "test")
+        // Match a real sign-out. Start the WebKit document before changing
+        // its session, and remove the cookie WebKit actually stored.
+        let view = window.webView
+        let url = client.browserURL("")
+        view.loadSimulatedRequest(URLRequest(url: url), responseHTML: "<main>Signed in</main>")
+        for _ in 0..<200 {
+            if !view.isLoading, view.url == url { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        try #require(!view.isLoading && view.url == url)
+        let stored = await store.httpCookieStore.allCookies()
+        let owner = try #require(stored.first { $0.name == "repro" && $0.isHTTPOnly })
+        await store.httpCookieStore.deleteCookie(owner)
+        #expect(await store.httpCookieStore.allCookies().isEmpty)
+        for _ in 0..<200 {
             if await client.ownerCookie == nil { break }
-            try await Task.sleep(for: .milliseconds(20))
+            try await Task.sleep(for: .milliseconds(50))
         }
         #expect(await client.ownerCookie == nil)
     }
