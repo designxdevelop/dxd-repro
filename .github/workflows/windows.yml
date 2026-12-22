@@ -57,6 +57,13 @@ jobs:
           npm --prefix windows run build
           npm --prefix windows test
 
+      # Release jobs already run these checks on their unpacked Repro.exe.
+      - name: Open and restore the desktop workspace on Windows
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          node scripts/build-windows.mjs --dir
+          node --test --test-name-pattern="Open Repro" scripts/test-windows-bundle.mjs
+
   package-windows:
     name: Package & Sign Windows Installer
     needs: test-windows

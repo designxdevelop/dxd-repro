@@ -14,6 +14,48 @@ import { promisify } from 'node:util'
 const realpath = promisify(fsRealpath.native)
 const resources = resolve(process.env.REPRO_WIN_RESOURCES || 'artifacts/windows/win-unpacked/resources')
 
+// Only run this on a clean Windows runner. A developer's PC may already
+// have a recorder and a real library listening on the desktop port.
+test('Open Repro shows the packaged workspace and restores a video after Ctrl+W',
+  { skip: process.platform !== 'win32' || process.env.GITHUB_ACTIONS !== 'true', timeout: 120_000 }, async t => {
+    const { _electron } = await import('playwright')
+    const base = await mkdtemp(join(tmpdir(), 'repro-windows-ui-'))
+    const app = await _electron.launch({
+      executablePath: resolve(resources, '..', 'Repro.exe'),
+      args: ['--user-data-dir=' + join(base, 'profile'), '--disable-gpu'],
+      env: { ...process.env, LOCALAPPDATA: base, REPRO_DATA_DIR: join(base, 'data'), REPRO_WHISPER_MODEL: 'off' },
+      timeout: 40_000,
+    })
+    t.after(async () => {
+      await app.close()
+      await rm(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 250 })
+    })
+    const recorder = await app.firstWindow({ timeout: 15_000 })
+    const open = recorder.getByRole('button', { name: 'Open Repro', exact: true })
+    await open.waitFor({ timeout: 15_000 })
+    assert.match(recorder.url(), /popover\.html$/)
+    const [library] = await Promise.all([app.waitForEvent('window', { timeout: 25_000 }), open.click({ timeout: 20_000 })])
+    library.setDefaultTimeout(12_000)
+    await library.getByRole('button', { name: 'Sessions', exact: true }).click()
+    await library.getByRole('button', { name: 'Browse recordings' }).click()
+    await library.locator('.row-open').first().click()
+    await library.locator('video.player').waitFor()
+    assert.equal(new URL(library.url()).pathname, '/recordings/example')
+    assert.equal(await library.evaluate(() => typeof window.reproChooseFolders), 'function')
+    const win = await app.browserWindow(library)
+    await library.keyboard.press('Control+w')
+    for (let i = 0; i < 100 && await win.evaluate(window => window.isVisible()); i++) await delay(50)
+    assert.equal(await win.evaluate(window => window.isVisible()), false)
+    // A second launch brings up the existing tray controls.
+    await app.evaluate(({ app }) => app.emit('second-instance', {}, [process.execPath]))
+    await open.click({ timeout: 15_000 })
+    for (let i = 0; i < 100 && !await win.evaluate(window => window.isVisible()); i++) await delay(50)
+    assert.equal(await win.evaluate(window => window.isVisible()), true)
+    assert.equal(app.windows().length, 2)
+    assert.equal(new URL(library.url()).pathname, '/recordings/example')
+    await library.locator('video.player').waitFor()
+  })
+
 test('Windows app.asar contains the built Electron entry, preloads and recorder assets',
   { skip: process.platform !== 'win32' && !process.env.REPRO_WIN_RESOURCES }, async () => {
     const require = createRequire(new URL('../windows/package.json', import.meta.url))
