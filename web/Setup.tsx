@@ -4,7 +4,7 @@ import {
   KeyRound, Laptop, LockKeyhole, LogOut, Pencil, Plus, ShieldCheck, SquareTerminal, Trash2, Unplug, X,
 } from 'lucide-react'
 import { DEFAULT_PROJECT, MAX_REPO_BATCH, type Connection, type Repository, type Workspace } from '../shared/types.ts'
-import { desktop, desktopFolderPicker } from './desktop.ts'
+import { desktop, desktopFolderPicker, desktopSessionChanged } from './desktop.ts'
 import { api, message } from './api.ts'
 import { Brand, Confirmation, CopyButton, IconButton, McpIcon, Modal, Spinner, Toggle } from './ui.tsx'
 
@@ -395,7 +395,12 @@ export function Help({ workspace, close, changed, openSettings }: Pick<Props, 'w
     <p className="subtle">Speech transcription is {workspace.transcription
       ? (workspace.transcriptionInfo.engine === 'openai' ? 'on (OpenAI API).' : 'on (local Whisper).')
       : <>off. {openSettings ? <button type="button" className="text-button" onClick={openSettings}>Configure in Settings</button> : 'Open Settings to enable it.'}</>}</p>
-    {workspace.requiresPassword && <button className="secondary logout" type="button" onClick={async () => { await api('logout','POST'); close(); await changed() }}><LogOut size={16} />Sign out</button>}
+    {workspace.requiresPassword && <button className="secondary logout" type="button" onClick={async () => {
+      await api('logout', 'POST')
+      await desktopSessionChanged()
+      close()
+      await changed()
+    }}><LogOut size={16} />Sign out</button>}
   </Modal>
 }
 
@@ -408,7 +413,11 @@ export function SignIn({ refresh }: { refresh: () => Promise<unknown> }) {
     <form className="stack" onSubmit={async event => {
       event.preventDefault()
       setBusy(true)
-      try { await api('login','POST',{ password }); await refresh() }
+      try {
+        await api('login', 'POST', { password })
+        await desktopSessionChanged()
+        await refresh()
+      }
       catch (error) { setError(message(error)) }
       finally { setBusy(false) }
     }}>

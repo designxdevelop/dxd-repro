@@ -433,7 +433,8 @@ struct RecorderTests {
 extension RecorderTests {
     // Exercise the bundled app with a fresh WebKit store. The window stays
     // offscreen and uses the same temporary owner session as the menu.
-    private func checkWorkspaceWindow(_ model: Recorder, sample: URL, folder: URL, completedTake: String? = nil) async throws {
+    private func checkWorkspaceWindow(_ model: Recorder, sample: URL, folder: URL,
+                                      completedTake: (id: String, password: String)? = nil) async throws {
         _ = NSApplication.shared
         let client = model.runtime.client
         let workspace = WorkspaceWindow(client: client, dataStore: .nonPersistent())
@@ -451,7 +452,7 @@ extension RecorderTests {
         }
         await workspace.navigate(to: client.browserURL("", project: completedTake == nil ? "Other" : "Testing"))
         try await waitFor("a[href='repro://record/screen']")
-        if let id = completedTake {
+        if let (id, password) = completedTake {
             // Browse the real completed session and its recording in the packaged WebKit window.
             _ = try await view.evaluateJavaScript("document.querySelector('.library-sections button:last-child').click()")
             try await waitFor(".session-summary")
@@ -462,9 +463,10 @@ extension RecorderTests {
             #expect(view.url?.path == "/recordings/" + id)
             _ = try await view.evaluateJavaScript("document.querySelector('.back').click()")
             try await waitFor(".session-summary")
-            // Exercise the real HTTP sign-out, including the cookie notification
-            // from the loaded workspace back to the menu bar client.
+            // Even without a WebKit cookie notification, the real HTTP sign-out
+            // and sign-in must reach the menu bar's separate HTTP client.
             try #require(await client.ownerCookie != nil)
+            view.configuration.websiteDataStore.httpCookieStore.remove(workspace)
             _ = try await view.evaluateJavaScript("document.querySelector('.sidebar-tools button:last-child').click()")
             try await waitFor("dialog .logout")
             _ = try await view.evaluateJavaScript("document.querySelector('dialog .logout').click()")
@@ -473,8 +475,17 @@ extension RecorderTests {
                 if await client.ownerCookie == nil { break }
                 try await Task.sleep(for: .milliseconds(50))
             }
-            #expect(await client.ownerCookie == nil)
+            try #require(await client.ownerCookie == nil)
             await #expect(throws: WorkspaceError.self) { _ = try await client.fetch() }
+            _ = try await view.callAsyncJavaScript("""
+                const input = document.querySelector('.sign-in input')
+                Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(input, testPassword)
+                input.dispatchEvent(new Event('input', { bubbles: true }))
+                input.form.requestSubmit()
+                """, arguments: ["testPassword": password], contentWorld: .page)
+            try await waitFor(".library-sections")
+            try #require(await client.ownerCookie != nil)
+            #expect(try await client.fetch().recordings.count == 1)
             return
         }
         #expect(await !workspace.hasPendingWork())
@@ -647,8 +658,7 @@ extension RecorderTests {
         #expect(model.error == nil)
         #expect(model.latest?.id == take.id)
         #expect(model.latest?.summary == "Ready for review")
-        try await checkWorkspaceWindow(model, sample: sample, folder: f.folder, completedTake: take.id)
-        try await client.login(password)
+        try await checkWorkspaceWindow(model, sample: sample, folder: f.folder, completedTake: (take.id, password))
         #expect(model.pending.isEmpty)
         var duplicate = take
         duplicate.isFinal = true

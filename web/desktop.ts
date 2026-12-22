@@ -9,8 +9,17 @@ declare global {
     reproNavigate?: (url: string) => boolean
     reproHasPendingWork?: () => boolean
     reproChooseFolders?: (multiple: boolean) => Promise<string[]>
-    webkit?: { messageHandlers?: { reproChooseFolders?: { postMessage: (multiple: boolean) => Promise<string[]> } } }
+    webkit?: { messageHandlers?: {
+      reproChooseFolders?: { postMessage: (multiple: boolean) => Promise<string[]> }
+      reproSessionChanged?: { postMessage: (value: null) => Promise<void> }
+    } }
   }
+}
+
+// The Mac menu has its own HTTP client. Signal the completed request,
+// leaving the cookie itself in the platform's HttpOnly store.
+export async function desktopSessionChanged() {
+  if (desktop) await window.webkit?.messageHandlers?.reproSessionChanged?.postMessage(null).catch(() => {})
 }
 
 export function desktopFolderPicker() {

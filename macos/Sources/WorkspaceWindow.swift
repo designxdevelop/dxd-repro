@@ -67,16 +67,23 @@ final class WorkspaceWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, W
         return await picker.beginSheetModal(for: window) == .OK ? picker.urls.map(\.path) : []
     }
 
-    // WebKit retains handlers. Keep the window reference weak and expose only
-    // the user's selection, never filesystem access or a way to bind a repo.
-    private final class FolderPicker: NSObject, WKScriptMessageHandlerWithReply {
+    // WebKit retains handlers. Only accept requests from the local main
+    // document. No passwords or session values cross the JavaScript bridge.
+    private final class WorkspaceBridge: NSObject, WKScriptMessageHandlerWithReply {
         weak var host: WorkspaceWindow?
 
         func userContentController(_ controller: WKUserContentController,
                                    didReceive message: WKScriptMessage) async -> (Any?, String?) {
             guard let host, message.webView === host.webView, message.frameInfo.isMainFrame,
-                  let multiple = message.body as? Bool, host.routes.isPage(host.webView.url),
+                  host.routes.isPage(host.webView.url),
                   host.routes.isPage(message.frameInfo.request.url) else { return ([], nil) }
+            // macOS 26 can omit the cookie observer notification for an HTTP
+            // sign-in or sign-out. Re-read the trusted store after the response.
+            if message.name == "reproSessionChanged" {
+                await host.importSignIn()
+                return (nil, nil)
+            }
+            guard message.name == "reproChooseFolders", let multiple = message.body as? Bool else { return ([], nil) }
             let folders = await host.chooseFolders(host.window, multiple)
             guard host.routes.isPage(host.webView.url) else { return ([], nil) }
             return (folders, nil)
@@ -102,9 +109,11 @@ final class WorkspaceWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, W
         super.init()
         webView.navigationDelegate = self
         webView.uiDelegate = self
-        let picker = FolderPicker()
-        picker.host = self
-        config.userContentController.addScriptMessageHandler(picker, contentWorld: .page, name: "reproChooseFolders")
+        let bridge = WorkspaceBridge()
+        bridge.host = self
+        for name in ["reproChooseFolders", "reproSessionChanged"] {
+            config.userContentController.addScriptMessageHandler(bridge, contentWorld: .page, name: name)
+        }
         window.delegate = self
         window.title = "Repro"
         window.appearance = NSAppearance(named: .darkAqua)
