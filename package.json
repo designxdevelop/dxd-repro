@@ -27,6 +27,8 @@
     "plugin:install": "node scripts/install-plugin.mjs",
     "web:build": "npm run build && node scripts/build-web.mjs",
     "ios:simulator": "node scripts/build-ios-simulator.mjs",
+    "ios:store": "node scripts/build-ios-store.mjs",
+    "android:store": "node scripts/release-android.mjs --bundle",
     "mac:media": "bash scripts/build-mac-media.sh",
     "mac:release": "npm run build && node scripts/build-mac.mjs --release",
     "win:build": "npm run build && node scripts/build-windows.mjs",

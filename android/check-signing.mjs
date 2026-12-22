@@ -10,8 +10,8 @@ import { fileURLToPath } from 'node:url'
 const root = fileURLToPath(new URL('../', import.meta.url))
 const checks = join(root, 'artifacts/.checks/android-release-test')
 const script = join(root, 'scripts/release-android.mjs')
-const { JAVA_HOME, ANDROID_HOME, REPRO_ANDROID_BUILD_TOOLS, PATH, HOME, TMPDIR } = process.env
-const env = { JAVA_HOME, ANDROID_HOME, REPRO_ANDROID_BUILD_TOOLS, PATH, HOME, TMPDIR }
+const { JAVA_HOME, ANDROID_HOME, REPRO_ANDROID_BUILD_TOOLS, REPRO_ANDROID_BUNDLETOOL, PATH, HOME, TMPDIR } = process.env
+const env = { JAVA_HOME, ANDROID_HOME, REPRO_ANDROID_BUILD_TOOLS, REPRO_ANDROID_BUNDLETOOL, PATH, HOME, TMPDIR }
 const keytool = join(JAVA_HOME, 'bin/keytool')
 const alias = 'disposable-test'
 const password = randomBytes(24).toString('hex')
@@ -67,6 +67,25 @@ try {
   run(['--verify', join(root, 'android/app/build/outputs/apk/debug/app-debug.apk')], publicConfig, /release package/)
   run(args, signing, /EEXIST/)
   assert.deepEqual(readFileSync(apk), bytes, 'Never overwrite a released artifact')
+
+  if (process.argv.includes('--bundle')) {
+    const bundle = join(out, `Repro-${build.versionName}-${build.versionCode}-Android.aab`)
+    const check = ['--verify', bundle]
+    const result = run(['--bundle', ...args], signing)
+    assert(result.includes(digest(readFileSync(bundle))))
+    assert(result.includes(`com.designxdevelop.repro version ${build.versionName} (${build.versionCode})`))
+    assert.equal(run(check, publicConfig), result)
+    run(check, wrongCert, /certificate mismatch/)
+    run([...check, '--previous', apk], publicConfig, /increase the previous versionCode/)
+    run(['--verify', join(root, 'android/app/build/outputs/bundle/release/app-release.aab')],
+      publicConfig, /single Android bundle signing certificate/)
+    // A normal jarsigner verification can succeed even with unsigned additions.
+    mkdirSync(join(keys, 'base/assets'), { recursive: true })
+    writeFileSync(join(keys, 'base/assets/extra.txt'), 'unsigned')
+    execFileSync(join(JAVA_HOME, 'bin/jar'), ['--update', '--file', bundle, '-C', keys, 'base/assets/extra.txt'], { env })
+    run(check, publicConfig, /jarsigner -verify failed/)
+    console.log('Play bundle signing, pinning, shared release identity and unsigned-entry rejection passed.')
+  }
 
   // Change a signed ZIP local header timestamp, leaving compressed entries readable.
   bytes[10] ^= 1

@@ -43,9 +43,23 @@ The release package is `com.designxdevelop.repro`. It can coexist with `dev.repr
    node scripts/release-android.mjs
    ```
 
-   The script validates the manifest, alignment, bundled notices and [APK signature](https://developer.android.com/tools/apksigner). It prints a SHA-256 checksum and writes `artifacts/releases/Repro-0.1.1-Android.apk`. It refuses to replace an existing file. Nothing is uploaded.
+   The script validates the manifest, alignment, bundled notices and [APK signature](https://developer.android.com/tools/apksigner). It prints a SHA-256 checksum and writes `artifacts/releases/Repro-<version>-Android.apk`. It refuses to replace an existing file. Nothing is uploaded.
 
-4. For updates, increase `versionCode` and `versionName` in `android/app/build.gradle.kts`. Pass `--previous /path/to/previous.apk` when signing to check the package, trusted certificate and version increase. To recheck an existing download with the public fingerprint alone, run `node scripts/release-android.mjs --verify artifacts/releases/Repro-0.1.1-Android.apk`.
+4. For updates, increase `versionCode` and `versionName` in `android/app/build.gradle.kts`. Pass `--previous /path/to/previous.apk` when signing to check the package, trusted certificate and version increase. To recheck an existing download with the public fingerprint alone, run `node scripts/release-android.mjs --verify /path/to/download.apk`.
+
+### Google Play App Bundle
+
+1. Set `JAVA_HOME` and `ANDROID_HOME` as above. Set `REPRO_ANDROID_BUNDLETOOL` to the path to Google's [bundletool-all JAR](https://github.com/google/bundletool/releases) (tested with 1.18.3). From the repository root, build and run the disposable signing test before loading credentials.
+
+   ```sh
+   cd android
+   ./gradlew :app:bundleRelease :app:assembleRelease :app:assembleDebug :app:lintRelease :app:testDebugUnitTest
+   cd ..
+   node android/check-signing.mjs --bundle
+   ```
+
+2. Use the signing environment variables above with your **Play upload key** and its certificate fingerprint. Keep using the original app signing key for direct APKs. Run `node scripts/release-android.mjs --bundle` from the repository root.
+3. The script validates the bundle and package with [bundletool](https://developer.android.com/tools/bundletool), signs with [jarsigner](https://developer.android.com/build/building-cmdline#sign_cmdline), and verifies all entries against the pinned certificate. It saves `artifacts/store/android/Repro-<version>-<code>-Android.aab` locally. Use `node scripts/release-android.mjs --verify /path/to/upload.aab` to verify again without the private key. No store upload or enrollment is performed.
 
 ## Make a recording
 
@@ -61,10 +75,10 @@ If Android closes Repro after the MP4 is finalized but before it appears in the 
 
 ## Pair and send
 
-1. In the Repro web workspace, open **Devices**. Choose a project and destination and create a pairing code. For direct pairing, put the phone and the computer on the same private network.
+1. In the Repro workspace, open **Devices**. Choose a project and destination and create a pairing code. For direct pairing, put the phone and the computer on the same private network. The phone's Help dialog links to the [mobile privacy policy](https://designxdevelop.com/repro/privacy/).
 2. Scan the code with the phone’s camera and open it in Repro. If the camera does not handle custom links, use **Copy pairing link** on the computer and paste the exact link under the chain icon in the app. Keep this short-lived link private.
 3. Check the workspace address before approving. Pairing starts with automatic sending off. Open a recording and confirm the destination to send it once.
-4. To send every new recording when capture stops, choose the paired action under **On stop** and confirm. Select **Save on device** again to turn this off. A Codex destination starts the CLI in the paired repository. The confirmation identifies read-only review, local edits and any full-video Astra review.
+4. To send every new recording when capture stops, choose the paired action under **On stop** and confirm. Select **Save on device** again to turn this off. A Codex destination starts the CLI in the paired repository. The confirmation identifies read-only review, local edits and optional cloud processing, including selected frames and audio for Astra.
 5. To disconnect, tap the chain icon. To invalidate the server-side credential, revoke the device in the workspace. Pair again to change destinations or recover from a revoked key or changed local certificate.
 
 The app checks the project, destination, edit permission and Astra setting before sending. It streams the MP4 without holding the whole file in memory and keeps a local copy. If the network drops, reopen the recording to retry. A retry uses the same upload ID for the same paired device. If the server accepted a recording before a timeout, it can return the original receipt. Local edits after a successful send do not update the remote copy.

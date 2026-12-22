@@ -16,6 +16,18 @@ Use Xcode 27 or later on a Mac, with the repository checked out in full. Open [R
 2. Enable the same App Group on both identifiers in your Apple developer account and verify **Signing & Capabilities** for both targets. With the example prefix, the group is `group.com.yourcompany.recorder`. You can also set `REPRO_APP_GROUP` to a group already provisioned for both targets. Both targets use the [same entitlement](Config/Repro.entitlements). No team or signing key is checked in.
 3. Select your own iPhone running iOS 18 or later, then build and run. Screen recording requires a physical device. Simulator can exercise the library, Photos importer, playback, sharing and pairing. An unsigned Simulator build without Keychain access holds a test pairing only until the process closes.
 
+### TestFlight and App Store builds
+
+From the repository root, run `node scripts/build-ios-store.mjs --check` to build and inspect an unsigned iPhone archive. The script sets `com.designxdevelop.repro`, `com.designxdevelop.repro.broadcast` and `group.com.designxdevelop.repro` for this build only. It checks both targets and removes the temporary archive.
+
+For a signed export, configure Xcode with the team's signing certificates and provisioning profiles for both identifiers and the shared App Group. Set `REPRO_IOS_TEAM_ID` in your environment. Use an unused build number and the App Store Connect version. This example builds version 1.0 with build number 2.
+
+```sh
+node scripts/build-ios-store.mjs --build 2 --version 1.0
+```
+
+The script checks the exported app and extension signatures, team and App Group. It saves `Repro.xcarchive` and `Repro.ipa` in `artifacts/store/ios/build-2/` for this example. It never replaces an existing build, requests provisioning updates or uploads to Apple. Test cross-app recording on a physical iPhone before distribution. See [Apple's distribution guide](https://developer.apple.com/documentation/xcode/distributing-your-app-for-beta-testing-and-releases).
+
 ## Record and review
 
 1. On iOS 27 or later, tap **Start recording**. In the system screen sharing picker, enable the microphone for narration and approve full-screen capture. Repro uses [ScreenCaptureKit](https://developer.apple.com/documentation/screencapturekit/capturing-screen-content-on-ios) with the screen-capture and audio background modes.
@@ -27,7 +39,7 @@ A private App Group folder holds each MP4 and its metadata. The library excludes
 
 ## Pair and send
 
-In the web workspace, create a phone pairing for the intended project and destination. On a private network, connect the phone and computer to the same Wi-Fi network and allow Repro local network access. Scan the QR with the iPhone Camera or open the workspace menu and paste the full link. Verify the host and certificate fingerprint when present, then tap **Pair workspace**.
+In the Repro workspace, create a phone pairing for the intended project and destination. On a private network, connect the phone and computer to the same Wi-Fi network and allow Repro local network access. Scan the QR with the iPhone Camera or open the workspace menu and paste the full link. Verify the host and certificate fingerprint when present, then tap **Pair workspace**. The workspace menu also links to the [mobile privacy policy](https://designxdevelop.com/repro/privacy/).
 
 - **Save draft** creates a private draft. **Send to MCP** shares the recording with agents authorized for the project. A **Codex** destination starts a review or allows edits, as shown before sending. A destination with Astra enabled can send frames and narration to OpenAI for paid analysis.
 - By default, each clip stays local. Choose a recording to send it with its title, notes and markers. For automatic delivery, open **On stop** or **Workspace**, choose the paired destination and confirm. **Return to Repro after stopping** and keep it in the foreground until the upload completes. iOS can suspend the process in the background.
