@@ -7,7 +7,7 @@ let package = Package(
     products: [.executable(name: "Repro", targets: ["Repro"])],
     dependencies: [
         .package(path: "../shared/Apple"),
-        .package(url: "https://github.com/sparkle-project/Sparkle.git", exact: "2.11.0"),
+        .package(url: "https://github.com/sparkle-project/Sparkle.git", exact: "2.11.1"),
     ],
     targets: [
         .executableTarget(
