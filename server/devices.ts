@@ -201,10 +201,11 @@ export class Devices {
       throw new RequestError(403, 'Pair a Codex destination on the local machine.')
     }
     const repo = this.store.repositories().find(row => row.id === input.repositoryId)
+    const createdAt = now()
     const item: Device = {
       id: randomUUID(), name: input.name, project: input.project, destination: input.destination,
-      apply: !!repo?.apply, astra: !!repo?.astra, createdAt: now(), pairedAt: null, lastUsedAt: null,
-      expiresAt: new Date(Date.now() + codeLifetime).toISOString(),
+      apply: !!repo?.apply, astra: !!repo?.astra, createdAt, pairedAt: null, lastUsedAt: null,
+      expiresAt: new Date(Date.parse(createdAt) + codeLifetime).toISOString(),
     }
     const grant = { ...item, repositoryId: input.repositoryId ?? null }
     this.check(grant)
