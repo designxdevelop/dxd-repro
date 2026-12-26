@@ -29,7 +29,7 @@ enum MovieImport {
         let seconds = try await asset.load(.duration).seconds
         try Limits.check(size: try source.url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0, seconds: seconds)
         guard try await asset.load(.isPlayable), try await !asset.loadTracks(withMediaType: .video).isEmpty else {
-            throw ReproError("This video can’t be opened on your iPhone.")
+            throw ReproError("This video can’t be opened on your device.")
         }
         let take = try library.begin(imported: true)
         do {

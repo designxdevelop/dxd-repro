@@ -36,6 +36,7 @@ async function verify(root) {
     assert.equal(info.CFBundleShortVersionString, version)
     assert.equal(info.CFBundleIdentifier, id)
     assert.equal(info.CFBundleExecutable, name)
+    assert.deepEqual(info.UIDeviceFamily, [1, 2])
     assert.equal(info.ReproAppGroup, 'group.dev.repro.recorder')
     assert.equal(info.MinimumOSVersion, '18.0')
     assert.equal((await stat(binary)).mode & 0o111, 0o111, `Missing execute permissions on ${name}`)

@@ -82,7 +82,7 @@ final class LibraryModel {
             display?.present()
         }
         #else
-        problem = "Full-screen recording requires a physical iPhone. Use Import video to review a clip in Simulator."
+        problem = "Full-screen recording requires a physical iPhone or iPad. Use Import video to review a clip in Simulator."
         #endif
     }
 

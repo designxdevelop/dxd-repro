@@ -27,7 +27,7 @@ assert.ok(!(archiveOnly && values.check), usage)
 const build = values.build ?? (values.check || archiveOnly ? projectBuild : '')
 assert.equal(process.platform, 'darwin', 'Run on a Mac with Xcode 27 or later.')
 assert.ok(/^[1-9]\d*$/.test(build), usage)
-assert.equal(config.match(/^MARKETING_VERSION = (.+)$/m)?.[1], version, 'iPhone and Repro versions must match.')
+assert.equal(config.match(/^MARKETING_VERSION = (.+)$/m)?.[1], version, 'iOS and Repro versions must match.')
 if (values.version !== undefined) assert.equal(values.version, version, 'Use the current Repro version.')
 assert.ok(Number(build) >= Number(projectBuild), 'Choose an unused build number at least as high as the project build.')
 if (!values.check) assert.ok(/^[A-Z0-9]{10}$/.test(team ?? ''), usage)
@@ -44,9 +44,14 @@ function verify(app, exported = false) {
   const extension = join(app, 'PlugIns/ReproBroadcast.appex')
   const main = plist(join(app, 'Info.plist'))
   assert.equal(main.ReproBroadcastID, id + '.broadcast')
+  assert.deepEqual(new Set(main['UISupportedInterfaceOrientations~ipad']), new Set([
+    'UIInterfaceOrientationPortrait', 'UIInterfaceOrientationPortraitUpsideDown',
+    'UIInterfaceOrientationLandscapeLeft', 'UIInterfaceOrientationLandscapeRight',
+  ]))
   for (const [bundle, expected] of [[app, id], [extension, id + '.broadcast']]) {
     const info = plist(join(bundle, 'Info.plist'))
     assert.deepEqual(info.CFBundleSupportedPlatforms, ['iPhoneOS'])
+    assert.deepEqual(info.UIDeviceFamily, [1, 2], expected + ' must support iPhone and iPad')
     assert.equal(info.CFBundleIdentifier, expected)
     assert.equal(info.CFBundleVersion, build)
     assert.equal(info.CFBundleShortVersionString, version)
@@ -75,7 +80,7 @@ try {
       : [`DEVELOPMENT_TEAM=${team}`]), 'archive'])
   verify(join(archive, 'Products/Applications/Repro.app'))
   if (values.check) {
-    console.log('Verified unsigned iPhone archive, broadcast extension and shared App Group settings.')
+    console.log('Verified unsigned iPhone and iPad archive, broadcast extension and shared App Group settings.')
   } else if (archiveOnly) {
     const folder = join(destination, `${version}-${build}`)
     mkdirSync(folder)

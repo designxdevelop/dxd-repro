@@ -31,7 +31,7 @@ enum CredentialStore {
         }
         #endif
         guard result == errSecSuccess, let data = data as? Data else {
-            throw ReproError("Unlock your iPhone to use saved workspaces.")
+            throw ReproError("Unlock your device to use saved workspaces.")
         }
         return try SavedConnections(keychainData: data)
     }
@@ -59,7 +59,7 @@ enum CredentialStore {
             return
         }
         #endif
-        guard result == errSecSuccess else { throw ReproError("Couldn’t save the workspace key on this iPhone.") }
+        guard result == errSecSuccess else { throw ReproError("Couldn’t save the workspace key on this device.") }
     }
 
     private static func clear() throws {
@@ -71,7 +71,7 @@ enum CredentialStore {
         #endif
         let result = SecItemDelete(item as CFDictionary)
         guard result == errSecSuccess || result == errSecItemNotFound else {
-            throw ReproError("Couldn’t remove the workspace key. Unlock your iPhone and try again.")
+            throw ReproError("Couldn’t remove the workspace key. Unlock your device and try again.")
         }
     }
 }
@@ -189,7 +189,7 @@ enum CaptureAPI {
             }
             if code == 413 { throw ReproError("The workspace rejected the size of this recording.") }
             if code == 409 { throw ReproError("The destination changed or is busy. Check the workspace before trying again.") }
-            throw ReproError("The workspace could not accept the request. Your recordings are still on this iPhone.")
+            throw ReproError("The workspace could not accept the request. Your recordings are still on this device.")
         }
         return data
     }

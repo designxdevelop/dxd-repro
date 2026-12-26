@@ -61,7 +61,7 @@ private struct RecorderPanel: View {
                         .font(.subheadline).foregroundStyle(.secondary)
                 } else {
                     HStack {
-                        Label("Screen", systemImage: "iphone")
+                        Label("Screen", systemImage: UIDevice.current.userInterfaceIdiom == .pad ? "ipad" : "iphone")
                         Spacer()
                         Label("Choose mic at start", systemImage: "mic")
                     }
@@ -317,7 +317,7 @@ struct HomeView: View {
 
     private var workspaceLabel: some View {
         HStack(spacing: 5) {
-            Text(model.connection?.displayName ?? "On this iPhone")
+            Text(model.connection?.displayName ?? "On this device")
                 .lineLimit(1).truncationMode(.middle)
             Image(systemName: "chevron.down").font(.caption2)
         }

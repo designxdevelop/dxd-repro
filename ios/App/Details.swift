@@ -95,7 +95,7 @@ struct PairingView: View {
                         if model.automatic {
                             Text("Return to Repro to send new recordings \(model.countdownEnabled ? "after 5 seconds" : "immediately") to \(connection.displayName). Imports and existing clips stay local.")
                         } else {
-                            Text("Recordings stay on this iPhone until you send them.")
+                            Text("Recordings stay on this device until you send them.")
                         }
                     }
                     Section {
@@ -107,7 +107,7 @@ struct PairingView: View {
                 }
                 if showLink {
                     Section {
-                        Text("Scan the pairing code on your computer with the iPhone Camera, or paste the link here.")
+                        Text("Scan the pairing code on your computer with Camera, or paste the link here.")
                         SecureField("repro://pair?…", text: $model.link)
                             .textContentType(.oneTimeCode)
                             .autocorrectionDisabled()
@@ -173,7 +173,7 @@ struct PairingView: View {
                 Button("Disconnect", role: .destructive) { model.disconnect(entry.id) }
                 Button("Cancel", role: .cancel) {}
             } message: { entry in
-                Text("Remove \(entry.displayName) (\(entry.target.action)) at \(entry.origin.absoluteString) from this iPhone? Your other pairings and recordings stay here.")
+                Text("Remove \(entry.displayName) (\(entry.target.action)) at \(entry.origin.absoluteString) from this device? Your other pairings and recordings stay here.")
             }
             .confirmationDialog("Send new recordings automatically?", isPresented: $confirmAuto, titleVisibility: .visible) {
                 if let connection = model.connection {
@@ -444,7 +444,7 @@ struct RecordingDetails: View {
             }
         }
         .onDisappear { player?.pause() }
-        .confirmationDialog("Delete this recording from your iPhone?", isPresented: $confirmDelete, titleVisibility: .visible) {
+        .confirmationDialog("Delete this recording from your device?", isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("Delete recording", role: .destructive) {
                 player?.pause()
                 player = nil

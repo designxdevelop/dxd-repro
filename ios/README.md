@@ -1,6 +1,6 @@
-# Repro for iPhone
+# Repro for iPhone and iPad
 
-Record a screen walkthrough with optional narration, review it on the phone, and share an MP4 or send it to a paired Repro workspace. Recording, import, playback, annotation, sharing and deletion work without an account or a server.
+Record a screen walkthrough with optional narration, review it on your device, and share an MP4 or send it to a paired Repro workspace. Recording, import, playback, annotation, sharing and deletion work without an account or a server.
 
 ## Build and sign
 
@@ -14,11 +14,11 @@ Use Xcode 27 or later on a Mac, with the repository checked out in full. Open [R
    ```
 
 2. Enable the same App Group on both identifiers in your Apple developer account and verify **Signing & Capabilities** for both targets. With the example prefix, the group is `group.com.yourcompany.recorder`. You can also set `REPRO_APP_GROUP` to a group already provisioned for both targets. Both targets use the [same entitlement](Config/Repro.entitlements). No team or signing key is checked in.
-3. Select your own iPhone running iOS 18 or later, then build and run. Screen recording requires a physical device. Simulator can exercise the library, Photos importer, playback, sharing and pairing. An unsigned Simulator build without Keychain access holds a test pairing only until the process closes.
+3. Select an iPhone or iPad running iOS or iPadOS 18 or later, then build and run. Screen recording requires a physical device. Simulator can exercise the library, Photos importer, playback, sharing and pairing. An unsigned Simulator build without Keychain access holds a test pairing only until the process closes.
 
 ### TestFlight and App Store builds
 
-From the repository root, run `node scripts/build-ios-store.mjs --check` to build and inspect an unsigned iPhone archive. The script sets `com.designxdevelop.repro`, `com.designxdevelop.repro.broadcast` and `group.com.designxdevelop.repro` for this build only. It checks both targets and removes the temporary archive.
+From the repository root, run `node scripts/build-ios-store.mjs --check` to build and inspect an unsigned iPhone and iPad archive. The script sets `com.designxdevelop.repro`, `com.designxdevelop.repro.broadcast` and `group.com.designxdevelop.repro` for this build only. It checks both targets and removes the temporary archive.
 
 For a signed archive, configure Xcode with the team's signing certificates and provisioning profiles for both identifiers and the shared App Group. Set `REPRO_IOS_TEAM_ID` in your environment. The app and extension inherit the public version and build number from the shared release.
 
@@ -30,7 +30,7 @@ For a local App Store IPA export, use the distribution certificate and the build
 node scripts/build-ios-store.mjs --build 2
 ```
 
-The script checks the exported app and extension signatures, team and App Group. It saves `Repro.xcarchive` and `Repro.ipa` in `artifacts/store/ios/build-2/` for this example. It never replaces an existing build, requests provisioning updates or uploads to Apple. Test cross-app recording on a physical iPhone before distribution. See [Apple's distribution guide](https://developer.apple.com/documentation/xcode/distributing-your-app-for-beta-testing-and-releases).
+The script checks the exported app and extension signatures, team and App Group. It saves `Repro.xcarchive` and `Repro.ipa` in `artifacts/store/ios/build-2/` for this example. It never replaces an existing build, requests provisioning updates or uploads to Apple. Test cross-app recording on a physical iPhone and iPad before distribution. See [Apple's distribution guide](https://developer.apple.com/documentation/xcode/distributing-your-app-for-beta-testing-and-releases).
 
 ## Record and review
 
@@ -43,13 +43,13 @@ A private App Group folder holds each MP4 and its metadata. The library excludes
 
 ## Pair and send
 
-In the Repro workspace, create a phone pairing for the intended project and destination. On a private network, connect the phone and computer to the same Wi-Fi network and allow Repro local network access. Scan the QR with the iPhone Camera or open the workspace menu and paste the full link. Verify the host and certificate fingerprint when present, then tap **Pair workspace**. The workspace menu also links to the [mobile privacy policy](https://designxdevelop.com/repro/privacy/).
+In the Repro workspace, create a phone pairing for the intended project and destination. On a private network, connect the phone and computer to the same Wi-Fi network and allow Repro local network access. Scan the QR with Camera or open the workspace menu and paste the full link. Verify the host and certificate fingerprint when present, then tap **Pair workspace**. The workspace menu also links to the [mobile privacy policy](https://designxdevelop.com/repro/privacy/).
 
 - To save another project, choose **Pair another workspace** and use a fresh code for that project. You can keep several projects or actions on the same computer and pair other computers too. The app keeps your existing pairing when you upgrade.
 - Tap the project beside **Repro** to switch your default. Open a recording and tap **Send to** to choose a different pairing for just that clip. Review the host and action before sending. **Save draft** creates a private draft. **Send to MCP** shares with authorized agents. A **Codex** destination can start a review or allow edits. Astra can send frames and narration to OpenAI for paid analysis.
 - The **On stop** menu defaults to **Always review**. To send automatically, choose a pairing under **5-second countdown** or **Send immediately** and confirm. The timer starts when you return to Repro. Choose **Review** to edit, **Send now** to skip the wait, or **Cancel** to keep the recording local. Leaving Repro during the countdown also keeps it local. Return to Repro after stopping and keep it open until the upload finishes. Adding or switching the default pairing turns automatic sending off. Existing clips and imports stay local until you send them.
 - An interrupted upload requires a manual retry. A retry uses the original pairing and recording ID even if you change the default. Check for an earlier upload before sending with a different pairing, which can create another copy or start a second run.
-- In **Workspaces**, swipe a row to disconnect it, or use the selected workspace’s **Disconnect** button. This removes only its credential from this iPhone. Revoke the corresponding entry in the desktop workspace to invalidate the credential on the server.
+- In **Workspaces**, swipe a row to disconnect it, or use the selected workspace’s **Disconnect** button. This removes only its credential from this device. Revoke the corresponding entry in the desktop workspace to invalidate the credential on the server.
 
 The app only accepts the `repro://pair` link with one exact HTTPS origin, a one-time code, and an optional SHA-256 fingerprint of the leaf certificate in DER format. It verifies the pin for self-signed LAN connections, uses the platform trust store without a pin, and refuses redirects. The one-time code is sent only as a bearer header to `POST /capture/pair`. The app saves the pairings and default selection together in the device-only Keychain, accessible while unlocked. The broadcast extension cannot read them. The app checks `GET /capture` before streaming the MP4 with `URLSession.uploadTask(with:fromFile:)` to `POST /capture/recordings/<uuid>` using the same pairing. It stops reading a workspace reply if it exceeds 64 KiB.
 

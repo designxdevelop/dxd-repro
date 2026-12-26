@@ -50,7 +50,7 @@ final class DisplayCapture: NSObject, DisplaySession, SCContentSharingPickerObse
 
     func present() {
         if !picker.isAvailable {
-            model?.problem = "Screen capture is unavailable here. Try a physical iPhone or import a video from Photos."
+            model?.problem = "Screen capture is unavailable here. Try a physical iPhone or iPad or import a video from Photos."
             return
         }
         guard stream == nil, model?.openingPicker == false else { return }
@@ -68,7 +68,7 @@ final class DisplayCapture: NSObject, DisplaySession, SCContentSharingPickerObse
     }
 
     nonisolated func contentSharingPickerStartDidFailWithError(_ error: any Error) {
-        Task { @MainActor in self.fail("The recording picker couldn’t open. Try again on your iPhone.") }
+        Task { @MainActor in self.fail("The recording picker couldn’t open. Try again on your device.") }
     }
 
     nonisolated func contentSharingPicker(_ picker: SCContentSharingPicker, didUpdateWith filter: SCContentFilter,

@@ -37,7 +37,7 @@ final class SampleHandler: RPBroadcastSampleHandler {
                 let size = try take.video.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
                 if movie.seconds >= Double(Limits.seconds - 2) || size >= Limits.bytes - 12_000_000 {
                     try publish(allowAuto: false)
-                    finishBroadcastWithError(ReproError("Recording limit reached. The clip was saved on your iPhone."))
+                    finishBroadcastWithError(ReproError("Recording limit reached. The clip was saved on your device."))
                 }
             }
         } catch { fail(error) }
