@@ -11,7 +11,7 @@ npm ci
 npm run verify
 ```
 
-This builds the TypeScript and Vite projects, runs the Node test suite and drives Chrome with Playwright. If Chrome is unavailable, install Playwright Chromium with `npx playwright install chromium` and run `REPRO_TEST_CHROMIUM=bundled npm run verify`. For a focused check use `npm test` or `npm run test:e2e` after a build.
+This builds the TypeScript and Vite projects, runs the Node test suite and drives Playwright's Chromium through Bloodwright. Install the browser once with `npx playwright install chromium`; set `REPRO_TEST_CHROMIUM=chrome` to use an installed Chrome instead. For a focused check use `npm test` or `npm run test:e2e` after a build.
 
 The tests use temporary workspaces and synthetic recordings. CLI tests that require a local `codex` installation skip when it is missing. They use disposable profiles, a local simulated model endpoint or stand-ins. Do not point tests at someone's normal Codex profile, repository, media folder or paid service.
 

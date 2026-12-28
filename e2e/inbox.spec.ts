@@ -9,7 +9,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { CallToolResultSchema } from '@modelcontextprotocol/sdk/types.js'
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Page } from 'bloodwright-core/test'
 import { createApp } from '../server/app.ts'
 import { Store } from '../server/store.ts'
 

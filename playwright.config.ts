@@ -1,4 +1,4 @@
-import { defineConfig } from '@playwright/test'
+import { defineConfig } from 'bloodwright-core/test'
 
 export default defineConfig({
   testDir: './e2e',
@@ -7,7 +7,8 @@ export default defineConfig({
   reporter: 'list',
   use: {
     browserName: 'chromium',
-    ...(process.env.REPRO_TEST_CHROMIUM === 'bundled' ? {} : { channel: 'chrome' }),
+    // Playwright's Chromium (`npx playwright install chromium`); REPRO_TEST_CHROMIUM=chrome uses installed Chrome.
+    channel: process.env.REPRO_TEST_CHROMIUM === 'chrome' ? 'chrome' : 'chromium',
     headless: true,
     viewport: { width: 1440, height: 960 },
     screenshot: 'only-on-failure',
