@@ -10,38 +10,46 @@ import {
   shell,
   Tray,
 } from 'electron'
-import { autoUpdater } from 'electron-updater'
-import { createWriteStream, existsSync, readFileSync, rmSync, type WriteStream } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { pathToFileURL } from 'node:url'
 import { join, resolve } from 'node:path'
 import { AndroidSession, findAndroidTools } from './android.ts'
 import { Outbox } from './outbox.ts'
 import { appDataRoot, PrefsStore } from './prefs.ts'
-import { ReviewTimer, validMarkers } from './review.ts'
+import { portalRequest, screenChoices, usesPortal } from './platform.ts'
+import { privateDraftForReview, reviewMode, ReviewTimer, validMarkers } from './review.ts'
 import { WorkspaceAuthError, WorkspaceRuntime } from './runtime.ts'
 import { chooseRepositoryFolders, WorkspaceWindow } from './workspace-window.ts'
 import { savedDelivery } from './workspace.ts'
-import type { CaptureSource, ConnectInput, DeliveryMode, DesktopBridgeState, Marker, OfflineTake, SendMode, WorkspaceState } from './types.ts'
+import type { CaptureResult, CaptureSource, ConnectInput, DeliveryMode, DesktopBridgeState, Marker, OfflineTake, ReviewAction, SendMode, WorkspaceState } from './types.ts'
 
 const POPOVER_WIDTH = 360
 const POPOVER_MAX_HEIGHT = 640
+const linux = process.platform === 'linux'
+
+if (linux) {
+  process.umask(0o077)
+  app.setDesktopName('dev.repro.Repro.desktop')
+}
 
 if (!app.requestSingleInstanceLock()) {
   app.quit()
   process.exit(0)
 }
 
-app.setAppUserModelId('dev.repro.windows')
-if (process.defaultApp && process.argv.length >= 2) {
-  app.setAsDefaultProtocolClient('repro', process.execPath, [resolve(process.argv[1])])
-} else {
-  app.setAsDefaultProtocolClient('repro')
+if (process.platform === 'win32') {
+  app.setAppUserModelId('dev.repro.windows')
+  if (process.defaultApp && process.argv.length >= 2) {
+    app.setAsDefaultProtocolClient('repro', process.execPath, [resolve(process.argv[1])])
+  } else {
+    app.setAsDefaultProtocolClient('repro')
+  }
 }
 
 function resourcesDirectory(): string {
   if (app.isPackaged) return process.resourcesPath
   const staged = resolve(__dirname, '../../artifacts/win-staging')
-  if (existsSync(staged)) return staged
+  if (!linux && existsSync(staged)) return staged
   return resolve(__dirname, '../..')
 }
 
@@ -59,14 +67,14 @@ let quitting = false
 let askingToQuit = false
 let preventBlurHide = false
 let lastBlurAt = 0
-let pendingDisplayId: string | null = null
+let pendingDisplay: Pick<Electron.DesktopCapturerSource, 'id' | 'name'> | null = null
 let pendingSystemAudio = false
-let activeScreen: OfflineTake | null = null
-let activeAndroid: { session: AndroidSession; take: OfflineTake; micStream?: WriteStream; micPath?: string } | null = null
+let activeCapture: { take: OfflineTake; phone?: AndroidSession; micPath?: string } | null = null
 
 const stored = prefs.get()
 const state: DesktopBridgeState = {
-  platform: 'win32',
+  platform: linux ? 'linux' : 'win32',
+  portal: linux && usesPortal(process.env, app.commandLine.getSwitchValue('ozone-platform')),
   workspace: null,
   workspaceError: null,
   signInRequired: false,
@@ -79,7 +87,7 @@ const state: DesktopBridgeState = {
   review: null,
   source: stored.source,
   microphone: stored.microphone,
-  systemAudio: stored.systemAudio,
+  systemAudio: !linux && stored.systemAudio,
   notes: '',
   elapsedSec: 0,
   markers: [],
@@ -152,11 +160,27 @@ function applyWorkspace(ws: WorkspaceState) {
   refreshAndroidReady()
 }
 
+let trayRecording = false
+let trayTooltip = ''
+let trayMenuState = ''
 function pushState() {
   if (tray) {
     const isRec = state.phase === 'recording'
-    tray.setImage(trayImage(isRec))
-    tray.setToolTip(isRec ? `Repro · Recording ${formatElapsed(state.elapsedSec)}` : 'Repro — Click to record')
+    if (trayRecording !== isRec) {
+      tray.setImage(trayImage(isRec))
+      trayRecording = isRec
+    }
+    const tooltip = isRec ? `Repro · Recording ${formatElapsed(state.elapsedSec)}` : 'Repro — Click to record'
+    if (tooltip !== trayTooltip) {
+      tray.setToolTip(tooltip)
+      trayTooltip = tooltip
+    }
+    // A Linux tray can request the menu before the workspace connects.
+    const menuState = [state.phase, !!state.workspace, workspaceWindow.exists, state.shortcuts.mark, state.shortcuts.stop].join()
+    if (linux && trayMenuState !== menuState) {
+      trayMenuState = menuState
+      tray.setContextMenu(buildContextMenu())
+    }
   }
   if (win && !win.isDestroyed()) {
     win.webContents.send('state:update', { ...state })
@@ -172,7 +196,7 @@ function formatElapsed(seconds: number): string {
 function setRecordingShortcuts(enabled: boolean) {
   globalShortcut.unregisterAll()
   state.shortcuts = { mark: false, stop: false, toggle: false }
-  if (!enabled) return
+  if (!enabled || state.portal) return
   state.shortcuts.mark = globalShortcut.register('CommandOrControl+Shift+M', () => {
     win?.webContents.send('capture:shortcut', 'mark')
   })
@@ -207,17 +231,16 @@ async function refreshWorkspace() {
 
 const reviewTimer = new ReviewTimer()
 
-function afterCapture(take: OfflineTake) {
-  state.notes = ''
-  state.markers = []
-  if (state.sendMode === 'immediate') return uploadTake(take)
-  return openReview(take, state.sendMode === 'countdown')
+function afterCapture(take: OfflineTake, retry = false) {
+  const mode = reviewMode(take, state.sendMode, retry)
+  if (mode === 'immediate') return uploadTake(take)
+  return openReview(take, mode === 'countdown', !retry)
 }
 
-function openReview(take: OfflineTake, countdown = false) {
+function openReview(take: OfflineTake, countdown: boolean, fresh: boolean) {
   state.error = null
   state.phase = 'review'
-  state.review = { take, url: pathToFileURL(outbox.moviePath(take)).href, seconds: null }
+  state.review = { take, fresh, url: pathToFileURL(outbox.moviePath(take)).href, seconds: null }
   showPopover(false)
   if (countdown && state.workspace?.media) {
     reviewTimer.start(seconds => {
@@ -230,7 +253,7 @@ function openReview(take: OfflineTake, countdown = false) {
   }
 }
 
-function finishReview(id: string, action: 'review' | 'send' | 'cancel') {
+async function finishReview(id: string, action: ReviewAction) {
   const review = state.review
   if (!review || review.take.id !== id || state.phase !== 'review') return
   reviewTimer.stop()
@@ -239,8 +262,46 @@ function finishReview(id: string, action: 'review' | 'send' | 'cancel') {
     pushState()
     return
   }
+  if (action === 'draft') {
+    review.seconds = null
+    const draft = privateDraftForReview(review, state.workspace)
+    if (!draft) {
+      state.error = 'This recording can no longer change destinations. Check the library before retrying.'
+      pushState()
+      return
+    }
+    try {
+      // Persist this one clip's new destination before any network request.
+      // A failed transfer must still be a private draft on the next launch.
+      review.take = outbox.finalizeTake(draft, draft.markers, draft.durationMs)
+    } catch {
+      state.error = 'Could not save the draft. Check available disk space and try again. Nothing was sent.'
+      pushState()
+      return
+    }
+  }
+  if (action === 'discard' && review.take.interrupted && win) {
+    const answer = await dialog.showMessageBox(win, {
+      type: 'question', buttons: ['Keep on PC', 'Discard'], defaultId: 0, cancelId: 0,
+      message: 'Discard this interrupted recording?', detail: 'This deletes the local video and its markers.',
+    })
+    if (answer.response !== 1 || review !== state.review) return
+    state.review = null
+    state.phase = 'finishing'
+    pushState()
+    try {
+      await outbox.discard(id)
+      state.notice = 'Recording discarded.'
+    } catch {
+      state.error = 'Could not delete all files. Check the local recordings folder.'
+    }
+    state.pending = outbox.pending()
+    state.phase = 'idle'
+    pushState()
+    return
+  }
   state.review = null
-  if (action === 'send') return uploadTake(review.take)
+  if (action === 'send' || action === 'draft') return uploadTake(review.take)
   state.pending = outbox.pending()
   state.phase = 'idle'
   state.notice = 'Recording saved on this PC.'
@@ -249,7 +310,7 @@ function finishReview(id: string, action: 'review' | 'send' | 'cancel') {
 
 async function uploadTake(take: OfflineTake) {
   state.pending = outbox.pending()
-  if (!state.workspace?.media) {
+  if (!state.workspace?.media || state.workspace.workspaceId !== take.workspaceId) {
     state.phase = 'idle'
     state.notice = 'Saved locally on this PC. Reopen when the workspace is ready to upload.'
     pushState()
@@ -278,7 +339,8 @@ async function uploadTake(take: OfflineTake) {
 }
 
 function positionPopover() {
-  if (!win) return
+  // Tiling compositors control window bounds. Don't fight their layout.
+  if (!win || linux) return
   const bounds = tray?.getBounds()
   const display = bounds ? screen.getDisplayMatching(bounds) : screen.getPrimaryDisplay()
   const area = display.workArea
@@ -302,6 +364,7 @@ function positionPopover() {
 
 function showPopover(refresh = true) {
   if (!win) return
+  if (win.isMinimized()) win.restore()
   if (!win.isVisible()) {
     positionPopover()
     win.show()
@@ -310,10 +373,17 @@ function showPopover(refresh = true) {
   if (refresh) void refreshWorkspace()
 }
 
+function hideRecorder() {
+  // A StatusNotifierItem host is optional on Linux. Leave a normal window
+  // in the desktop's switcher so controls are reachable without a tray.
+  if (linux) win?.minimize()
+  else win?.hide()
+}
+
 function togglePopover() {
   if (!win) return
-  if (win.isVisible()) {
-    win.hide()
+  if (win.isVisible() && !win.isMinimized()) {
+    hideRecorder()
   } else if (state.phase === 'idle' && Date.now() - lastBlurAt < 180) {
     return
   } else {
@@ -325,7 +395,7 @@ function buildContextMenu() {
   const rec = state.phase === 'recording'
   const items: Electron.MenuItemConstructorOptions[] = [
     { label: 'Open Repro', enabled: state.phase === 'idle' && !!(state.workspace || workspaceWindow.exists), click: openRepro },
-    { label: win?.isVisible() ? 'Hide recorder' : 'Open recorder', click: () => (win?.isVisible() ? win.hide() : showPopover()) },
+    { label: !linux && win?.isVisible() ? 'Hide recorder' : 'Open recorder', click: () => (linux ? showPopover() : togglePopover()) },
     ...(rec
       ? [
           { label: state.shortcuts.mark ? 'Mark moment (Ctrl+Shift+M)' : 'Mark moment', click: () => win?.webContents.send('capture:shortcut', 'mark') },
@@ -344,7 +414,7 @@ function buildContextMenu() {
 function openRepro() {
   if (state.phase !== 'idle') return
   // Resume the current review, dialog or session without navigating away from it.
-  if (workspaceWindow.focus()) return win?.hide()
+  if (workspaceWindow.focus()) return hideRecorder()
   return openWorkspace('', { view: 'library' })
 }
 
@@ -353,7 +423,7 @@ async function openWorkspace(path: string, query?: Record<string, string>) {
     // The taskbar window may have switched projects since the tray was last open.
     if (!win?.isVisible() && workspaceWindow.exists) await refreshWorkspace()
     if (!state.workspace || state.phase !== 'idle') return showPopover(false)
-    win?.hide()
+    hideRecorder()
     await workspaceWindow.open(runtime.browserURL(path, state.project, query))
   } catch {
     state.error = 'Could not open the workspace. Refresh Repro and try again.'
@@ -386,10 +456,7 @@ async function requestQuit() {
     }
     quitting = true
     setRecordingShortcuts(false)
-    if (activeAndroid) {
-      await activeAndroid.session.stop(activeAndroid.micPath, true).catch(() => {})
-      activeAndroid = null
-    }
+    await interruptCapture()
     workspaceWindow.quit()
     runtime.close()
     app.quit()
@@ -410,20 +477,76 @@ function requestScreen() {
   showPopover()
 }
 
+function beginTake(source: OfflineTake['source'], ext: OfflineTake['ext']) {
+  return outbox.begin({
+    workspaceId: workspaceKey(),
+    project: state.project,
+    title: '',
+    notes: state.notes,
+    source,
+    delivery: state.delivery,
+    repositoryId: state.delivery === 'codex' ? activeBinding()?.id : undefined,
+    ext,
+  })
+}
+
+function prepareCapture(capture: NonNullable<typeof activeCapture>) {
+  activeCapture = capture
+  state.phase = 'selecting'
+  state.elapsedSec = 0
+  state.markers = []
+  state.error = null
+  state.notice = null
+  pushState()
+  return capture.take
+}
+
+function interruptCapture() {
+  if (!activeCapture) return
+  return finishCapture({
+    id: activeCapture.take.id, markers: state.markers, durationMs: state.elapsedSec * 1000,
+    discard: false, interrupted: true,
+  })
+}
+
+async function finishCapture(input: CaptureResult) {
+  const capture = activeCapture
+  if (!capture || capture.take.id !== input.id) throw new Error('This recording is no longer active.')
+  activeCapture = null
+  setRecordingShortcuts(false)
+  pendingDisplay = null
+  state.phase = 'finishing'
+  pushState()
+  const { take, phone, micPath } = capture
+  try {
+    const saved = await outbox.finish(take, input, phone && (() => phone.stop(micPath, input.discard)))
+    if (saved && !quitting) {
+      state.notes = ''
+      state.markers = []
+      return afterCapture(saved)
+    }
+  } catch (error) {
+    state.error = error instanceof Error ? error.message : 'Could not save recording.'
+  }
+  state.phase = 'idle'
+  state.pending = outbox.pending()
+  pushState()
+}
+
 function setupIPC(popover: BrowserWindow) {
   // Scope every privileged recorder operation to the bundled popover.
   const ipcMain = popover.webContents.ipc
+  let choices: Electron.DesktopCapturerSource[] = []
   popover.webContents.session.setDisplayMediaRequestHandler((request, callback) => {
-    if (!pendingDisplayId || request.frame !== popover.webContents.mainFrame) {
+    if (!pendingDisplay || request.frame !== popover.webContents.mainFrame) {
       callback({})
       return
     }
-    const id = pendingDisplayId
-    const audio = pendingSystemAudio
-    pendingDisplayId = null
+    const video = pendingDisplay
+    pendingDisplay = null
     callback({
-      video: { id, name: 'Repro capture' },
-      ...(audio ? { audio: 'loopback' } : {}),
+      video,
+      ...(pendingSystemAudio && !linux ? { audio: 'loopback' } : {}),
     })
   })
 
@@ -433,7 +556,7 @@ function setupIPC(popover: BrowserWindow) {
     state.sendMode = mode
     pushState()
   })
-  ipcMain.handle('review:action', (_event, id: string, action: 'review' | 'send' | 'cancel') =>
+  ipcMain.handle('review:action', (_event, id: string, action: ReviewAction) =>
     finishReview(id, action))
   ipcMain.handle('review:markers', (_event, id: string, markers: Marker[]) => {
     const review = state.review
@@ -455,7 +578,7 @@ function setupIPC(popover: BrowserWindow) {
     positionPopover()
   })
 
-  ipcMain.handle('window:hide', () => win?.hide())
+  ipcMain.handle('window:hide', hideRecorder)
   ipcMain.handle('app:quit', () => requestQuit())
   ipcMain.handle('workspace:open', openRepro)
   ipcMain.handle('workspace:refresh', () => refreshWorkspace())
@@ -504,7 +627,7 @@ function setupIPC(popover: BrowserWindow) {
   ipcMain.handle('prefs:audio', (_event, patch: { microphone?: boolean; systemAudio?: boolean }) => {
     if (state.phase !== 'idle') return
     if (typeof patch.microphone === 'boolean') state.microphone = patch.microphone
-    if (typeof patch.systemAudio === 'boolean') state.systemAudio = patch.systemAudio
+    if (!linux && typeof patch.systemAudio === 'boolean') state.systemAudio = patch.systemAudio
     prefs.setAudioAndSource({ microphone: state.microphone, systemAudio: state.systemAudio })
     pushState()
   })
@@ -558,6 +681,12 @@ function setupIPC(popover: BrowserWindow) {
   })
 
   ipcMain.handle('android:install', async () => {
+    if (linux) {
+      refreshAndroidReady()
+      state.error = state.androidToolsReady ? null : 'Install scrcpy and adb with your package manager, then check again.'
+      pushState()
+      return
+    }
     if (state.installingTools || state.phase !== 'idle') return
     state.installingTools = true
     state.error = null
@@ -575,191 +704,76 @@ function setupIPC(popover: BrowserWindow) {
   })
 
   ipcMain.handle('sources:list', async (_event, previews: boolean) => {
+    if (state.phase !== 'idle' || state.portal) return []
+    const thumbnails = previews || linux
     const sources = await desktopCapturer.getSources({
       types: ['screen', 'window'],
-      thumbnailSize: previews ? { width: 240, height: 150 } : { width: 0, height: 0 },
+      thumbnailSize: thumbnails ? { width: 240, height: 150 } : { width: 0, height: 0 },
       fetchWindowIcons: false,
     })
-    return sources
-      .filter(src => src.name !== 'Repro' && (!previews || !src.thumbnail.isEmpty()))
-      .map(src => ({
-        id: src.id,
-        name: src.name,
-        kind: src.id.startsWith('screen:') ? 'screen' : 'window',
-        thumbnail: previews ? src.thumbnail.toDataURL() : '',
-      }))
+    if (!previews) choices = sources
+    return screenChoices(sources, thumbnails)
   })
 
   ipcMain.handle('capture:begin-screen', (_event, input: { sourceId: string; ext: 'mp4' | 'webm' }) => {
     if (state.phase !== 'idle' || state.loading) throw new Error('The recorder is busy.')
-    pendingDisplayId = input.sourceId
+    const selected = state.portal && input.sourceId === 'portal' ? portalRequest : choices.find(src => src.id === input.sourceId)
+    choices = []
+    if (!selected) throw new Error('Choose a screen or window again.')
+    const take = beginTake('screen', input.ext)
+    pendingDisplay = selected
     pendingSystemAudio = state.systemAudio
-    const take = outbox.begin({
-      workspaceId: workspaceKey(),
-      project: state.project,
-      title: '',
-      notes: state.notes,
-      source: 'screen',
-      delivery: state.delivery,
-      repositoryId: state.delivery === 'codex' ? activeBinding()?.id : undefined,
-      ext: input.ext,
-    })
-    activeScreen = take
-    state.phase = 'recording'
-    state.elapsedSec = 0
-    state.markers = []
-    state.error = null
-    state.notice = null
     state.screenRequested = false
-    setRecordingShortcuts(true)
-    pushState()
-    return take
-  })
-
-  ipcMain.handle('capture:chunk', async (_event, id: string, data: ArrayBuffer) => {
-    await outbox.writeChunk(id, Buffer.from(data))
-  })
-
-  ipcMain.handle('capture:finish-screen', async (_event, input: {
-    id: string
-    markers: Marker[]
-    durationMs: number
-    discard: boolean
-  }) => {
-    const take = activeScreen
-    if (!take || take.id !== input.id) throw new Error('This recording is no longer active.')
-    activeScreen = null
-    setRecordingShortcuts(false)
-    pendingDisplayId = null
-    state.phase = 'finishing'
-    pushState()
-    let saved: OfflineTake
-    try {
-      if (input.discard) {
-        await outbox.discard(input.id)
-        state.phase = 'idle'
-        state.pending = outbox.pending()
-        pushState()
-        return
-      }
-      await outbox.finishStream(input.id)
-      // Keep the exact workspace and repository chosen before capture, even if
-      // the user has since switched projects in the library.
-      saved = outbox.finalizeTake(take, input.markers, input.durationMs)
-    } catch (error) {
-      await outbox.discard(input.id).catch(() => {})
-      state.phase = 'idle'
-      state.error = error instanceof Error ? error.message : 'Could not save recording.'
-      pushState()
-      return
-    }
-    return afterCapture(saved)
+    return prepareCapture({ take })
   })
 
   ipcMain.handle('capture:begin-android', async (_event, withMic: boolean) => {
     if (state.phase !== 'idle' || state.loading || state.screenRequested) throw new Error('The recorder is busy.')
+    const take = beginTake('phone', 'mp4')
     state.phase = 'selecting'
     state.error = null
     state.notice = null
     pushState()
-
-    const take = outbox.begin({
-      workspaceId: workspaceKey(),
-      project: state.project,
-      title: '',
-      notes: state.notes,
-      source: 'phone',
-      delivery: state.delivery,
-      repositoryId: state.delivery === 'codex' ? activeBinding()?.id : undefined,
-      ext: 'mp4',
-    })
-    // Close empty Screen MP4 placeholder handle; AndroidSession writes Recording.mp4 directly on stop.
-    await outbox.finishStream(take.id)
-
-    let micStream: WriteStream | undefined
-    let micPath: string | undefined
-    if (withMic) {
-      micPath = join(outbox.directory(take.id), 'mic.webm')
-      micStream = createWriteStream(micPath, { flags: 'w', mode: 0o600 })
-    }
-    const android = new AndroidSession(outbox.moviePath(take), resourcesDir)
+    const phone = new AndroidSession(outbox.moviePath(take), resourcesDir)
     try {
-      await android.start(supportDir)
+      await phone.start(supportDir)
     } catch (error) {
-      micStream?.close()
-      rmSync(outbox.directory(take.id), { recursive: true, force: true })
+      // Even a failed startup may have produced a few frames.
+      await outbox.finish(take, { id: take.id, markers: [], durationMs: 0, discard: false, interrupted: true }).catch(() => {})
+      state.pending = outbox.pending()
       state.phase = 'idle'
       state.error = error instanceof Error ? error.message : 'Could not start Android USB recording.'
       pushState()
       throw error
     }
-
-    activeAndroid = { session: android, take, micStream, micPath }
-    state.phase = 'recording'
-    state.elapsedSec = 0
-    state.markers = []
-    setRecordingShortcuts(true)
-    pushState()
-    return take
+    phone.onDisconnect(() => {
+      if (activeCapture?.take.id === take.id) win?.webContents.send('capture:shortcut', 'stop')
+    })
+    return prepareCapture({ take, phone, micPath: withMic ? outbox.micPath(take.id) : undefined })
   })
 
-  ipcMain.handle('capture:mic-chunk', async (_event, _id: string, data: ArrayBuffer) => {
-    const stream = activeAndroid?.micStream
-    if (!stream) return
-    if (!stream.write(Buffer.from(data))) {
-      await new Promise<void>((done, fail) => {
-        stream.once('drain', done)
-        stream.once('error', fail)
-      })
-    }
-  })
-
-  ipcMain.handle('capture:finish-android', async (_event, input: {
-    id: string
-    markers: Marker[]
-    durationMs: number
-    discard: boolean
-  }) => {
-    setRecordingShortcuts(false)
-    const active = activeAndroid
-    activeAndroid = null
-    if (!active || active.take.id !== input.id) {
-      state.phase = 'idle'
-      pushState()
-      return
-    }
-    state.phase = 'finishing'
-    pushState()
-    let saved: OfflineTake
-    if (active.micStream) {
-      await new Promise<void>(done => {
-        active.micStream!.once('finish', done)
-        active.micStream!.end()
-      })
-    }
-    try {
-      await active.session.stop(active.micPath, input.discard)
-      if (input.discard) {
-        await outbox.discard(input.id)
-        state.phase = 'idle'
-        state.pending = outbox.pending()
-        pushState()
-        return
-      }
-      saved = outbox.finalizeTake(active.take, input.markers, input.durationMs)
-    } catch (error) {
-      await outbox.discard(input.id).catch(() => {})
-      state.phase = 'idle'
-      state.error = error instanceof Error ? error.message : 'Android USB capture failed.'
-      pushState()
-      return
-    }
-    return afterCapture(saved)
-  })
+  ipcMain.handle('capture:chunk', (_event, id: string, data: ArrayBuffer) =>
+    outbox.writeChunk(id, Buffer.from(data)))
+  ipcMain.handle('capture:finish', (_event, input: CaptureResult) => finishCapture(input))
 
   ipcMain.handle('capture:telemetry', (_event, input: { elapsedSec?: number; markers?: Marker[]; error?: string | null }) => {
+    // The system picker may stay open for minutes or be cancelled. Only
+    // expose controls and count elapsed time once the recorder is running.
+    if (activeCapture && state.phase === 'selecting' && typeof input.elapsedSec === 'number') {
+      state.phase = 'recording'
+      setRecordingShortcuts(true)
+    }
     if (typeof input.elapsedSec === 'number') state.elapsedSec = input.elapsedSec
-    if (Array.isArray(input.markers)) state.markers = input.markers
+    if (input.markers && validMarkers(input.markers)) {
+      if (activeCapture && input.markers.length !== state.markers.length) {
+        try {
+          outbox.checkpoint(activeCapture.take, input.markers, state.elapsedSec * 1000)
+        } catch {
+          state.error = 'Could not save markers for recovery. Check available disk space.'
+        }
+      }
+      state.markers = input.markers
+    }
     if (input.error !== undefined) state.error = input.error
     pushState()
   })
@@ -768,8 +782,7 @@ function setupIPC(popover: BrowserWindow) {
     if (state.phase !== 'idle') return
     const take = outbox.retryable(state.workspace).find(item => item.id === id)
     if (!take) return
-    if (state.sendMode !== 'immediate') return openReview(take)
-    await uploadTake(take)
+    await afterCapture(take, true)
   })
 
   ipcMain.handle('outbox:reveal', () => {
@@ -784,17 +797,20 @@ function setupIPC(popover: BrowserWindow) {
 function createWindow() {
   win = new BrowserWindow({
     width: POPOVER_WIDTH,
-    height: popoverHeight,
+    height: linux ? POPOVER_MAX_HEIGHT : popoverHeight,
+    ...(linux && { minWidth: POPOVER_WIDTH, minHeight: 300, useContentSize: true, autoHideMenuBar: true,
+      icon: join(resourcesDir, 'workspace/dist/icon-512.png') }),
     show: false,
-    frame: false,
-    resizable: false,
-    minimizable: false,
-    maximizable: false,
-    skipTaskbar: true,
-    alwaysOnTop: true,
+    frame: linux,
+    resizable: linux,
+    minimizable: linux,
+    maximizable: linux,
+    skipTaskbar: !linux,
+    alwaysOnTop: !linux,
     backgroundColor: '#0f0f10',
     webPreferences: {
       preload: join(__dirname, 'preload.cjs'),
+      backgroundThrottling: false,
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
@@ -805,7 +821,15 @@ function createWindow() {
   win.webContents.on('will-frame-navigate', event => event.preventDefault())
   win.webContents.on('will-redirect', event => event.preventDefault())
   setupIPC(win)
+  win.webContents.on('render-process-gone', () => {
+    if (quitting || (!activeCapture && !state.review)) return
+    reviewTimer.stop()
+    if (state.review) state.review.seconds = null
+    void interruptCapture()
+    win?.webContents.reload()
+  })
   win.on('blur', () => {
+    if (linux) return
     lastBlurAt = Date.now()
     if (!preventBlurHide && state.phase === 'idle') {
       win?.hide()
@@ -814,7 +838,8 @@ function createWindow() {
   win.on('close', event => {
     if (!quitting) {
       event.preventDefault()
-      win?.hide()
+      if (linux) void requestQuit()
+      else win?.hide()
     }
   })
 
@@ -840,7 +865,8 @@ app.on('window-all-closed', () => {
 
 function startUpdates() {
   // The ZIP has no NSIS installation to update.
-  if (!app.isPackaged || !existsSync(join(app.getPath('exe'), '..', 'Uninstall Repro.exe'))) return
+  if (process.platform !== 'win32' || !app.isPackaged || !existsSync(join(app.getPath('exe'), '..', 'Uninstall Repro.exe'))) return
+  const { autoUpdater } = require('electron-updater') as typeof import('electron-updater')
   autoUpdater.disableDifferentialDownload = true
   autoUpdater.disableWebInstaller = true
   autoUpdater.autoInstallOnAppQuit = true
@@ -854,13 +880,18 @@ function startUpdates() {
 }
 
 app.whenReady().then(() => {
-  workspaceWindow = new WorkspaceWindow(runtime.origin, requestScreen)
+  workspaceWindow = new WorkspaceWindow(runtime.origin, requestScreen, linux ? () => showPopover() : undefined)
   createWindow()
   startUpdates()
-  tray = new Tray(trayImage(false))
-  tray.setToolTip('Repro — Click to record')
-  tray.on('click', togglePopover)
-  tray.on('right-click', () => tray?.popUpContextMenu(buildContextMenu()))
+  try {
+    tray = new Tray(trayImage(false))
+    tray.on('click', togglePopover)
+    if (!linux) tray.on('right-click', () => tray?.popUpContextMenu(buildContextMenu()))
+    pushState()
+  } catch (error) {
+    if (!linux) throw error
+    tray = null
+  }
   refreshAndroidReady()
   activateRecorder(process.argv)
 })

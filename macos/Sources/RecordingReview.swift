@@ -61,10 +61,17 @@ struct RecordingReview: View {
             }
             if let error = model.error { Text(error).foregroundStyle(Color.coral).font(.caption) }
             Divider()
+            if let notice = model.reviewNotice {
+                Text(notice).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
             HStack {
                 Button("Keep on Mac", action: model.keepLocal)
                 Spacer()
                 Text(take.project).lineLimit(1).foregroundStyle(.secondary)
+                if model.canSaveDraft {
+                    Button("Save draft", action: model.saveCurrentAsDraft).buttonStyle(.bordered)
+                }
                 if model.retryable.contains(where: { $0.id == take.id }) {
                     Button(take.delivery.label, action: model.sendCurrent)
                         .buttonStyle(.borderedProminent).disabled(model.error != nil)

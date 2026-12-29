@@ -91,6 +91,8 @@ private final class MenuDelegate: NSObject, NSApplicationDelegate, NSPopoverDele
     private func show(refresh: Bool = true) {
         guard let button = item.button else { return }
         if !panel.isShown {
+            // The user may have moved or deleted recovered files in Finder.
+            model.refreshOutbox()
             NSApp.activate()
             panel.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         }

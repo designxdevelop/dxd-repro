@@ -4,7 +4,7 @@ Open Repro from the sidebar, beside a conversation, or in chat. You can inspect 
 
 ## Install from Repro
 
-Use a local Repro workspace and a Codex CLI with plugin support. Repro for Mac includes Node.js. When you install from a checkout, make Node.js 24.2 or newer available on the Codex host's PATH.
+Use a local Repro workspace and a Codex CLI with plugin support. The desktop apps include Node.js. On Linux, run [the per-user installer](linux.md) so the cached plugin can find its runtime. When you install from a checkout, make Node.js 24.2 or newer available on the Codex host's PATH.
 
 1. Open **Codex & MCP → Codex plugin** in Repro. On a local first install, select the project under **Project access** and choose **Install in Codex**.
 2. Choose **Use MCP on stop** to queue future recordings from the web recorder, or select **Send to MCP** on an individual draft.

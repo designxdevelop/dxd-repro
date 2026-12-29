@@ -14,19 +14,31 @@
 4. Check the project and set **On stop → Run Codex**. Record, stop and keep Repro running. The local worker takes one ready video at a time. No plugin, MCP key or separate listener is needed.
 5. Read the reply in Repro and review `git status` and `git diff` before marking the report resolved. A cancelled or failed run can leave partial changes. Inspect them before retrying.
 
-A completed local run stays private. Sending that recording to MCP later removes its private Codex result from Repro. The Git working tree keeps any edits.
+A completed local run stays private. Sharing that recording through MCP later gives the client the recording and report. You keep the Codex result in handoff history and any local edits in Git.
 
 ### Saved repositories
 
 Use **Add repository** once for each project, or **Add another folder** to save several together. A batch is read-only and starts with **Save draft**. If a folder is invalid or two names conflict, Repro leaves the whole batch unsaved so you can correct it. Switch workspaces to select a different checkout and restore its own delivery choice.
 
-To decide after recording, open a private draft and select **Send to repository**. Check the full checkout path and review or edit access, then choose **Run Codex**. Repro saves the title, notes and markers with the destination in one operation. Rerunning replaces the previous result in Repro and leaves earlier edits in Git. Sending a draft once leaves the destination workspace’s **On stop** choice unchanged.
+To decide after recording, open a private draft and select **Send to repository**. Check the full checkout path and review or edit access, then choose **Run Codex**. Repro saves the title, notes and markers with the destination in one operation. Sending a draft once leaves the destination workspace’s **On stop** choice unchanged.
 
 The repo path in the desktop window opens repository settings. Editing that path replaces the connection. Existing uploads stay tied to the original checkout ID and cannot run against the replacement. Choose **Run Codex** again and re-pair any phones that previously had automatic access to the old checkout. Disconnecting a folder keeps its recordings and local files.
+
+### Handoff history
+
+Open a recording and click the **Attempt** row. Each deliberate rerun or requeue gets a new receipt. An automatic retry after a lost response reuses the same request ID. If Repro cannot confirm delivery, refresh this history before sending again. Desktop and browser upload retries also check the existing recording ID.
+
+**Queued** means an MCP client with access can retrieve the report. **Claimed** requires an explicit update by a client. Reading the inbox alone leaves the report queued. **Replied** records a response. Only the owner sees the attempt history, including previously saved replies, run output and diffs. Upgrading preserves the latest available run. Older overwritten runs cannot be reconstructed. Deleting a recording also removes its history.
+
+Use [Verify a fix](../README.md#verify-a-fix) to link the relevant moment in a private follow-up. Reopening records the owner's decision without starting work. The follow-up and notes stay outside agent inputs. The recordings remain separate, so you can detach the comparison or remove a clip independently.
 
 ### Video and narration
 
 The local runner gives Codex the MP4 path, notes, markers, up to three timestamped JPEGs and available transcript text. It asks Codex to inspect the video using built-in tools when available or local FFmpeg and FFprobe. A path alone does not guarantee that the model watched the video or heard the narration.
+
+For a sensitive recording, save a private draft in a local workspace first. [Create and inspect an edited copy](../README.md#remove-sensitive-content) before starting Codex, sharing with MCP or copying the report. The text preview for **Copy for agent** includes any local file paths and completed Astra review that will appear on the clipboard.
+
+**Cloud speech** is an independent option in **Settings**. Saving a new API key by itself leaves speech disabled on a fresh workspace. With the option enabled, direct handoffs can use OpenAI when local Whisper is unavailable. For a private draft, open **Transcript → Transcribe recording** to authorize that recording's audio. Existing saved speech preferences are retained.
 
 - **Local transcription** uses an installed [Whisper CLI](https://github.com/openai/whisper) and model. In the checkout, run `npm run setup:whisper` to verify or download the base model. Restart Repro. Set `REPRO_WHISPER_BIN` or `REPRO_WHISPER_MODEL` to absolute paths for custom installations. When local transcription is enabled, ordinary Codex runs wait for speech processing to finish or fail. Astra review can start in parallel with transcription. Include essential instructions in notes if speech processing is unavailable.
 - **Astra video review** is optional and uses separate OpenAI API billing. Set `REPRO_OPENAI_API_KEY` privately on the local server, restart it, and enable the option when connecting a repository. Repro asks `gpt-6.3-astra` to inspect the clip before Codex starts. It sends marker times, video metadata and requested samples, capped at 64 frames and 90 seconds of audio. The reviewer receives no repository files or full MP4 from this step. Codex receives the resulting report. If review fails, Codex does not start.

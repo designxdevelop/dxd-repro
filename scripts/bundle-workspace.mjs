@@ -42,7 +42,7 @@ async function notices(licenses, inputs, mac, nodeLicense) {
   await writeFile(join(licenses, 'Packages.txt'), credits.join('\n\n'))
 }
 
-async function copyRuntime(workspace, mac, win) {
+async function copyRuntime(workspace, mac, win, linux) {
   // Only package named files and assets referenced by the built client. Ignore local state and stale builds.
   const files = [
     'dist/index.html', 'dist/example.jpg', 'dist/example.mp4', 'dist/icon-192.png', 'dist/icon-512.png',
@@ -54,6 +54,7 @@ async function copyRuntime(workspace, mac, win) {
   ]
   if (mac) files.push('scripts/setup-android-usb.mjs', 'plugins/repro/scripts/start-macos.sh')
   if (win) files.push('scripts/setup-android-usb.mjs', 'plugins/repro/scripts/start-windows.cmd')
+  if (linux) files.push('plugins/repro/scripts/start-linux.sh')
   const html = await read('dist/index.html')
   for (const [, file] of html.matchAll(/(?:src|href)="\/assets\/([\w-]+\.(?:js|css))"/g)) {
     files.push('dist/assets/' + file)
@@ -66,19 +67,16 @@ async function copyRuntime(workspace, mac, win) {
   // A host launching an installed desktop plugin may lack Node in its login PATH.
   files.push('plugins/repro/mcp.json')
   for (const file of new Set(files)) {
-    const manifest = mac && file === 'plugins/repro/mcp.json'
-      ? 'plugins/repro/mcp.macos.json'
-      : win && file === 'plugins/repro/mcp.json'
-        ? 'plugins/repro/mcp.windows.json'
-        : file
+    const platform = mac ? 'macos' : win ? 'windows' : linux ? 'linux' : null
+    const manifest = platform && file === 'plugins/repro/mcp.json' ? 'plugins/repro/mcp.' + platform + '.json' : file
     const path = source(manifest)
     if (!(await lstat(path)).isFile() || await realpath(path) !== path) throw new Error(`Invalid package file: ${file}`)
     await cp(path, join(workspace, file))
   }
 }
 
-export async function bundleWorkspace(workspace, licenses, { mac = false, win = false, nodeLicense = undefined } = {}) {
-  await copyRuntime(workspace, mac, win)
+export async function bundleWorkspace(workspace, licenses, { mac = false, win = false, linux = false, nodeLicense = undefined } = {}) {
+  await copyRuntime(workspace, mac, win, linux)
   const bundled = await build({
     absWorkingDir: root,
     entryPoints: { 'server/index': 'server/index.ts', 'scripts/install-plugin': 'scripts/install-plugin.mjs' },

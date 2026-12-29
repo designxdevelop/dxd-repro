@@ -6,7 +6,10 @@ import { ListToolsRequestSchema, type CallToolResult, type ContentBlock, type To
 import { z } from 'zod'
 import catalog from '../plugins/repro/assets/catalog.json' with { type: 'json' }
 import manifest from '../plugins/repro/plugin.json' with { type: 'json' }
+import { previewTimes } from '../shared/evidence.ts'
 import { MAX_DURATION_MS, type Feedback, type FeedbackStatus } from '../shared/types.ts'
+
+export { previewTimes }
 
 /** Bound to the caller's key. The backend must enforce scope on every operation. */
 export interface McpBackend {
@@ -93,16 +96,6 @@ function image(buffer: Buffer): ContentBlock {
     throw new FeedbackError('Frame unavailable at this time. Try a nearby timestamp.')
   }
   return { type: 'image', mimeType: 'image/jpeg', data: buffer.toString('base64') }
-}
-
-// Prefer user-marked evidence in each third, with a representative frame as fallback.
-export function previewTimes(item: Pick<Feedback, 'durationMs' | 'markers'>) {
-  const { durationMs, markers } = item
-  const count = Math.min(3, Math.ceil(durationMs / 1000))
-  return Array.from({ length: count }, (_, index) => {
-    const marker = markers.find(({ atMs }) => Math.floor(atMs * count / durationMs) === index)
-    return marker?.atMs ?? Math.floor((index + 0.5) * durationMs / count)
-  })
 }
 
 async function details(backend: McpBackend, item: Feedback, offset: number, includeFrames: boolean, signal: AbortSignal) {

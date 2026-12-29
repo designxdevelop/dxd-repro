@@ -507,6 +507,9 @@ dialog {
 dialog[open] { animation: appear .17s ease-out; }
 dialog::backdrop { background: #060607ae; }
 dialog.compact { width: min(410px, calc(100% - 28px)); }
+dialog.recovery-review { width: min(1000px, calc(100% - 28px)); }
+.recovery-review .review-grid { margin-block: 18px; }
+.recovery-review .moments { min-width: 0; }
 .modal-inner { padding: 23px 24px 24px; overflow-wrap: anywhere; }
 .modal-head { justify-content: space-between; gap: 10px; margin-bottom: 18px; }
 .modal-head .icon-button { margin: -5px -6px -5px 0; }
@@ -823,5 +826,6 @@ details[open] > summary { margin-bottom: 10px; }
 .pin-layer span { position: absolute; translate: -50% -50%; display: grid; place-items: center; min-width: 24px; height: 24px; border-radius: 50%; background: var(--accent); color: #111; box-shadow: 0 0 0 2px white, 0 1px 6px #0009; font-weight: 650; }
 .after-recording .section-title, .after-recording .inline { flex-wrap: wrap; gap: 8px; }
 .after-recording .review-grid { margin-top: 16px; }
+.recorder .delivery-notice { margin-top: 10px; }
 .after-mode { display: flex; gap: 8px; align-items: center; margin-top: 12px; color: var(--secondary); font-size: 13px; }
 .after-mode select { font: inherit; color: var(--bright); background: var(--paper); border: 1px solid var(--line); padding: 5px 8px; border-radius: 6px; }

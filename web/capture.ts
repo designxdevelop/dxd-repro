@@ -50,6 +50,8 @@ export class Capture {
   private cancelled = false
   private failed = false
   private ended = false
+  private readonly title = titleFor()
+  storageWarning = ''
   readonly markers: TimedText[] = []
   stream?: MediaStream
   analyser?: AnalyserNode
@@ -61,8 +63,15 @@ export class Capture {
     readonly delivery: Delivery,
     readonly upload: Upload,
     private hooks: Hooks,
+    readonly localOnly = false,
   ) {
-    upload.defer = preferences.after !== 'immediate'
+    // Pin the fallback at capture start. If FFmpeg comes online mid-take,
+    // neither the saved destination nor its countdown can take over.
+    upload.defer = localOnly || preferences.after !== 'immediate'
+    upload.beginCapture(delivery.project, this.title, text => {
+      this.storageWarning = text
+      this.hooks.update()
+    })
   }
 
   async start() {
@@ -126,14 +135,14 @@ export class Capture {
           if (this.upload.bytes > MAX_BYTES - 20 * 1024 * 1024) this.stopAtLimit()
         } catch {
           this.failed = true
-          this.hooks.warn('Recording hit the size limit. Saving the available video as a draft.')
+          this.hooks.warn('Recording hit the size limit. Review the available video before saving.')
           this.stop()
         }
       }
       recorder.onstop = () => this.finalize()
       recorder.onerror = () => {
         this.failed = true
-        this.hooks.warn('Recording interrupted. Any captured video will be saved as a draft.')
+        this.hooks.warn('Recording interrupted. Review the available video before saving.')
         this.stop()
       }
       recorder.start(1800)
@@ -196,6 +205,7 @@ export class Capture {
     if (this.state === 'stopping') return
     if (this.markers.length >= MAX_MARKERS) return this.hooks.warn('This recording already has 100 markers.')
     this.markers.push({ atMs: Math.min(this.duration(), MAX_DURATION_MS), text })
+    this.upload.annotate(this.markers)
     this.hooks.update()
   }
 
@@ -227,10 +237,13 @@ export class Capture {
       if (!this.cancelled) this.hooks.warn('No video was captured. Try recording again.')
       void this.upload.discard()
     } else {
-      const delivery = this.failed ? { project: this.delivery.project, share: false } : this.delivery
-      const fields = { ...delivery, source: 'screen' as const, title: titleFor(), notes: '', markers: this.markers }
-      if (this.upload.defer) return this.hooks.done(fields)
-      this.upload.finish(fields)
+      const delivery = this.failed || this.localOnly ? { project: this.delivery.project, share: false } : this.delivery
+      const fields = { ...delivery, source: 'screen' as const, title: this.title, notes: '', markers: this.markers }
+      if (this.upload.defer && !this.failed) {
+        this.upload.annotate(this.markers, true)
+        return this.hooks.done(fields)
+      }
+      this.upload.finish(fields, this.failed ? 'incomplete' : 'save')
     }
     this.hooks.done()
   }

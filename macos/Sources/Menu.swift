@@ -229,6 +229,9 @@ struct RecorderMenu: View {
             Text("Agents connected to \(model.project) can read this clip.")
                 .font(.caption).foregroundStyle(.secondary)
         }
+        if !model.screenRequested, let notice = model.cloudNotice {
+            Text(notice).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
         if showNotes || !model.notes.isEmpty {
             TextField("What needs fixing?", text: $model.notes, axis: .vertical)
                 .textFieldStyle(.roundedBorder).lineLimit(2...4)
@@ -266,7 +269,7 @@ struct RecorderMenu: View {
             HStack {
                 Text(error).foregroundStyle(Color.coral).font(.caption).fixedSize(horizontal: false, vertical: true)
                 Spacer()
-                Button("Retry") { Task { await model.refresh() } }.font(.caption)
+                Button("Refresh") { Task { await model.refresh() } }.font(.caption).help("Refresh workspace")
             }
         } else if let workspace = model.workspace, !workspace.media {
             Text("Recordings stay on this Mac. Install FFmpeg and restart Repro for the library and agent handoff.")
@@ -279,6 +282,7 @@ struct RecorderMenu: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
+        interruptedRecordings
         if !model.pending.isEmpty {
             Divider()
             HStack {
@@ -299,6 +303,30 @@ struct RecorderMenu: View {
                         }
                     }.menuStyle(.button).buttonStyle(.plain).fixedSize()
                 }
+            }.font(.caption)
+        }
+    }
+
+    @ViewBuilder private var interruptedRecordings: some View {
+        if let first = model.interrupted.first {
+            let count = model.interrupted.count
+            VStack(alignment: .leading, spacing: 4) {
+                HStack {
+                    Label(count == 1 ? "Interrupted recording" : "\(count) interrupted recordings",
+                          systemImage: "exclamationmark.triangle")
+                    Spacer()
+                    if count == 1 {
+                        Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting(first.files) }
+                            .help(first.label)
+                    } else {
+                        Menu("Show in Finder") {
+                            ForEach(model.interrupted) { item in
+                                Button(item.label) { NSWorkspace.shared.activateFileViewerSelecting(item.files) }
+                            }
+                        }.menuStyle(.button).buttonStyle(.plain).fixedSize()
+                    }
+                }
+                Text("Partial files stay on this Mac and may not play.").foregroundStyle(.secondary)
             }.font(.caption)
         }
     }
@@ -337,11 +365,21 @@ struct RecorderMenu: View {
                 Button("Cancel") { model.stop(discard: true) }.buttonStyle(.bordered)
             }
         } else if model.phase == .countdown, let take = model.current {
-            Text(take.delivery.label + " · " + take.project).lineLimit(1)
+            HStack {
+                Text(take.delivery.label + " · " + take.project).lineLimit(1)
+                Spacer()
+                Button("Cancel", action: model.keepLocal).help("Keep on this Mac")
+            }
+            if let notice = model.reviewNotice {
+                Text(notice).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             HStack {
                 Button("Review") { model.review(take) }.buttonStyle(ActionButton())
-                Button("Send now", action: model.sendCurrent).buttonStyle(.bordered).controlSize(.large)
-                Button("Cancel", action: model.keepLocal).help("Keep on this Mac")
+                if model.canSaveDraft {
+                    Button("Save draft", action: model.saveCurrentAsDraft).buttonStyle(.bordered).controlSize(.large)
+                }
+                Button(take.delivery == .draft ? "Save now" : "Send now", action: model.sendCurrent)
+                    .buttonStyle(.bordered).controlSize(.large)
             }
         } else if model.phase == .sending {
             ProgressView(value: model.progress).tint(.coral)

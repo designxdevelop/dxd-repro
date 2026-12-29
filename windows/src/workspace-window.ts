@@ -28,7 +28,7 @@ export class WorkspaceWindow {
   private readonly origin: string
   private readonly record: () => void
 
-  constructor(origin: string, record: () => void) {
+  constructor(origin: string, record: () => void, private onHide?: () => void) {
     this.origin = origin
     this.record = record
 
@@ -123,6 +123,7 @@ export class WorkspaceWindow {
     view.on('close', event => {
       event.preventDefault()
       view.hide()
+      this.onHide?.()
       void contents.executeJavaScript('document.querySelectorAll("video").forEach(video => video.pause())').catch(() => {})
     })
     view.on('closed', () => { this.view = undefined })

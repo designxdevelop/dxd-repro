@@ -4,7 +4,7 @@ import { findExecutable } from './media.ts'
 import { markersWithin } from './recordings.ts'
 import { reviewVideo } from './astra.ts'
 import type { SettingsStore } from './settings.ts'
-import { nameSchema, now, RequestError, Store } from './store.ts'
+import { evidence, nameSchema, now, RequestError, Store } from './store.ts'
 import { z } from 'zod'
 
 const modelPattern = /^[\w][\w.:\-/]{0,127}$/
@@ -178,7 +178,7 @@ export class Agents {
     return { repositoryId: id, apply: repo.apply, allowDirty: repo.allowDirty, state: 'waiting' }
   }
 
-  start(id: string, repositoryId: string, edits?: { metadata: Metadata; expectedUpdatedAt: string }) {
+  start(id: string, repositoryId: string, edits?: { metadata: Metadata; expectedUpdatedAt: string }, requestId?: string) {
     const item = this.store.change(id, item => {
       if (!item.durationMs || item.sharedAt || item.sendWhenReady || agentActive(item)) {
         throw new RequestError(409, 'Use a ready, private recording to start a local run.')
@@ -189,12 +189,13 @@ export class Agents {
         }
         // Saving the notes, moving the draft and planning the run share a transaction.
         // The destination must already exist and match both the project and binding ID.
+        if (item.project !== edits.metadata.project) delete item.verification
         Object.assign(item, edits.metadata, { markers: markersWithin(edits.metadata.markers, item.durationMs) })
       }
       item.run = this.plan(repositoryId, item.project)
       item.status = 'in_progress'
       item.reply = null
-    })
+    }, requestId ? { requestId, payload: { repositoryId, edits } } : undefined)
     this.pump()
     return item
   }
@@ -249,7 +250,7 @@ export class Agents {
       signal.throwIfAborted()
       let text: string
       try {
-        text = (await this.review(recording, path, astraKey, signal)).trim()
+        text = (await this.review({ ...evidence(recording), run: recording.run }, path, astraKey, signal)).trim()
           .replaceAll(astraKey, '[redacted]').replace(/rp_[a-zA-Z0-9_-]{43}/g, '[redacted]').slice(0, 12000)
         if (!text) throw new VideoReviewError()
       } catch {
@@ -260,7 +261,7 @@ export class Agents {
         item.run!.analysis = { state: 'ready', text }
       })
     }
-    return runLocalAgent(binding, recording, path, signal, executable, {
+    return runLocalAgent(binding, { ...evidence(recording), run: recording.run }, path, signal, executable, {
       onLog: chunk => this.appendLog(recording.id, chunk),
     })
   }

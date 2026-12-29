@@ -54,7 +54,7 @@ export async function options(args: string[]): Promise<Options> {
 }
 
 // Keep the MCP credential, unrelated shell credentials and Git overrides out of subprocesses.
-function childEnv() {
+export function childEnv() {
   const names = [
     'PATH', 'HOME', 'USER', 'LOGNAME', 'LANG', 'LC_ALL', 'TMPDIR', 'TEMP', 'TMP',
     'SystemRoot', 'WINDIR', 'ComSpec', 'PATHEXT', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA',

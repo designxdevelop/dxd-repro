@@ -25,6 +25,10 @@ Switching workspaces during capture leaves that recording tied to its original d
 
 Open **Settings** to configure Codex or speech transcription (`pip install openai-whisper` and **Download Whisper model**, or add an OpenAI API key). You can still access the [local web workspace](http://127.0.0.1:4319/?view=library) in a browser. To stop the app and its managed workspace, right-click the tray icon and choose **Quit Repro**.
 
+### Interrupted recordings
+
+When Repro closes unexpectedly, reopen it and choose **Review interrupted clip**. An interrupted take is kept private even when automatic sending was enabled. Play the available video, check your markers, then choose **Save draft**, **Keep on PC** or **Discard**. If a file does not play, open **Saved on PC** to inspect what reached disk. A different workspace cannot claim the clip.
+
 ### Updates and local data
 
 Starting with 0.1.4, installed copies check for updates 30 seconds after launch and every six hours while idle. Repro downloads newer signed installers and applies them on normal quit. Users of 0.1.3 and the portable ZIP can [download the installer](https://designxdevelop.com/repro/).

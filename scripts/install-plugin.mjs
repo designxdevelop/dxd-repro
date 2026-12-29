@@ -24,7 +24,7 @@ const macNode = resolve(root, '../../Helpers/node')
 const winNode = resolve(root, '../helpers/node.exe')
 const bundledMac = process.platform === 'darwin' && process.execPath === macNode && isMacNode(macNode)
 const bundledWin = process.platform === 'win32' && process.execPath.toLowerCase() === winNode.toLowerCase() && isWinNode(winNode)
-const bundled = bundledMac || bundledWin
+const bundledLinux = process.platform === 'linux' && process.execPath === resolve(root, '../helpers/node')
 const help = `Usage: npm run plugin:install [-- --replace]
 
 Start Repro, then run this command in a terminal. Paste a connection key
@@ -214,10 +214,11 @@ async function install() {
     const real = await realpath(path).catch(() => null)
     return typeof real === 'string' && samePath(real, root)
   }
-  // A desktop app may take over from another copy of Repro.app or a previous Windows install.
+  // Permit a previously packaged desktop installation as a local source.
   // Any other source stays untouched.
   const otherApp = path => typeof path === 'string' && (
     (bundledMac && /^\/.+\.app\/Contents\/Resources\/Workspace$/.test(path))
+    || (bundledLinux && /^\/.+\/repro-desktop\/resources\/workspace$/.test(path))
     || (bundledWin && /[\\/]resources[\\/]workspace$/i.test(path))
   )
   for (const entry of marketplaces.filter(entry => entry.name === marketplace)) {

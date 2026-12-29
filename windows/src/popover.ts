@@ -1,7 +1,8 @@
 import { startAndroidCapture, startScreenCapture, type ActiveCapture } from './capture.ts'
 import type { ReproDesktopApi } from './preload.ts'
-import type { CaptureSource, DeliveryMode, DesktopBridgeState, SendMode } from './types.ts'
+import type { CaptureSource, DeliveryMode, DesktopBridgeState, ReviewAction, SendMode } from './types.ts'
 import { savedDelivery, suggestWorkspaces } from './workspace.ts'
+import { canReview, directSendNotice, privateDraftForReview, reviewMode } from './review.ts'
 import { DEFAULT_PROJECT } from '../../shared/types.ts'
 
 declare global {
@@ -28,6 +29,7 @@ function formatTime(sec: number): string {
 let lastRequestedHeight: number | undefined
 
 async function scheduleResize() {
+  if (current?.platform === 'linux') return
   await new Promise(requestAnimationFrame)
   const height = Math.ceil(el('app').getBoundingClientRect().height)
   // Avoid resizing and repositioning the native window on every timer tick.
@@ -111,6 +113,8 @@ function renderConnectSheet() {
 
 function render(s: DesktopBridgeState) {
   current = s
+  const linux = s.platform === 'linux'
+  document.documentElement.classList.toggle('linux', linux)
   // A hidden source picker may belong to a different workspace. On reopening
   // the tray, show the refreshed destination before accepting any source.
   if (s.loading && pickingScreen) {
@@ -160,7 +164,8 @@ function render(s: DesktopBridgeState) {
     el('progress-label').textContent = `Uploading recording (${Math.round(s.progress * 100)}%)…`
     el<HTMLElement>('progress-fill').style.width = `${Math.round(s.progress * 100)}%`
   } else if (s.phase === 'selecting') {
-    el('progress-label').textContent = s.source === 'android' ? 'Connecting to Android device…' : 'Starting capture…'
+    el('progress-label').textContent = s.source === 'android' ? 'Connecting to Android device…' :
+      s.portal ? 'Choose what to share in the system picker.' : 'Starting capture…'
     el<HTMLElement>('progress-fill').style.width = '100%'
   } else if (s.phase === 'finishing') {
     el('progress-label').textContent = 'Finishing recording…'
@@ -175,12 +180,13 @@ function render(s: DesktopBridgeState) {
     el('audio-btn').textContent = s.microphone ? 'Mic on' : 'Mic off'
     el<HTMLInputElement>('mic-check').checked = s.microphone
     el<HTMLInputElement>('sys-audio-check').checked = s.systemAudio
-    el('sys-audio-row').hidden = s.source === 'android'
+    el('sys-audio-row').hidden = linux || s.source === 'android'
 
     const needsAndroid = s.source === 'android' && !s.androidToolsReady
     const sourceHint = el('source-hint')
     if (needsAndroid) {
-      sourceHint.textContent = 'Android USB uses scrcpy and adb. Install them for Repro or record an emulator window.'
+      sourceHint.textContent = linux ? 'Install scrcpy and adb with your package manager, then check again.'
+        : 'Android USB uses scrcpy and adb. Install them for Repro or record an emulator window.'
       sourceHint.hidden = false
     } else if (s.source === 'android') {
       sourceHint.textContent = 'Connect one Android phone with USB debugging enabled.'
@@ -206,12 +212,13 @@ function render(s: DesktopBridgeState) {
       bindHint.textContent = mode + ' · ' + folder
       bindHint.title = repo.repo + ' · Manage repository'
     }
-    if (!offline && s.delivery === 'mcp') {
-      delHint.textContent = `Agents connected to ${s.project} can read this clip.`
-      delHint.hidden = false
-    } else {
-      delHint.hidden = true
-    }
+    const mcp = !offline && s.delivery === 'mcp' ? `Agents connected to ${s.project} can read this clip.` : ''
+    // Immediate delivery skips review, so show the same warning before capture.
+    const cloud = s.sendMode === 'immediate' && s.workspace?.workspaceId ? directSendNotice({
+      workspaceId: s.workspace.workspaceId, project: s.project, repositoryId: repo?.id, delivery: s.delivery,
+    }, s.workspace) : ''
+    delHint.textContent = [mcp, cloud].filter(Boolean).join(' ')
+    delHint.hidden = !delHint.textContent
 
     const notesEl = el<HTMLTextAreaElement>('notes-input')
     notesEl.hidden = !showNotes && !s.notes
@@ -220,7 +227,8 @@ function render(s: DesktopBridgeState) {
     const primary = el<HTMLButtonElement>('primary-btn')
     el('request-cancel').hidden = !s.screenRequested
     if (needsAndroid) {
-      primary.textContent = s.installingTools ? 'Installing Android USB tools…' : 'Install Android USB tools'
+      primary.textContent = linux ? 'Check Android USB tools' :
+        s.installingTools ? 'Installing Android USB tools…' : 'Install Android USB tools'
       primary.disabled = s.installingTools
     } else {
       primary.textContent = s.screenRequested ? 'Choose screen or window' : 'Start recording'
@@ -245,18 +253,29 @@ function render(s: DesktopBridgeState) {
     el('transcription-link').hidden = !(s.workspace?.transcription === false && s.microphone)
 
     const outboxRow = el('outbox-row')
+    const picker = el<HTMLSelectElement>('outbox-select')
+    picker.hidden = true
     if (s.pending.length) {
       outboxRow.hidden = false
       el('outbox-folder-btn').textContent = `Saved on PC (${s.pending.length})`
-      const ws = s.workspace
-      const retryable = ws?.media ? s.pending.find(item => item.workspaceId === ws.workspaceId &&
-        (!item.repositoryId || savedDelivery(ws, item.project, item.repositoryId) === 'codex')) : undefined
+      const retryable = s.pending.filter(item => canReview(item, s.workspace))
+      const selected = picker.value
+      picker.replaceChildren(...retryable.map(take => new Option(
+        (take.interrupted ? 'Interrupted · ' : '') + take.project + ' · ' + new Date(take.createdAt).toLocaleString(), take.id,
+      )))
+      picker.hidden = retryable.length < 2
+      if (retryable.some(item => item.id === selected)) picker.value = selected
       const retryBtn = el<HTMLButtonElement>('outbox-retry-btn')
-      retryBtn.hidden = !retryable
-      retryBtn.textContent = s.sendMode === 'immediate' ? 'Retry upload' : 'Review saved recording'
-      if (retryable) {
-        retryBtn.onclick = () => { void desktop.retryTake(retryable.id) }
+      const selectTake = () => {
+        const take = retryable.find(item => item.id === picker.value)
+        retryBtn.hidden = !take
+        if (!take) return
+        retryBtn.textContent = take.interrupted ? 'Review interrupted clip' :
+          reviewMode(take, s.sendMode, true) === 'immediate' ? 'Retry upload' : 'Review saved recording'
+        retryBtn.onclick = () => { void desktop.retryTake(take.id) }
       }
+      picker.onchange = selectTake
+      selectTake()
     } else {
       outboxRow.hidden = true
     }
@@ -267,10 +286,10 @@ function render(s: DesktopBridgeState) {
     const count = s.markers.length
     el('mark-count').textContent = count === 1 ? '1 mark' : `${count} marks`
     el<HTMLButtonElement>('mark-btn').disabled = count >= 100
-    el('hide-btn').textContent = s.shortcuts.toggle ? 'Hide (Ctrl+Shift+H)' : 'Hide'
+    el('hide-btn').textContent = (linux ? 'Minimize' : 'Hide') + (s.shortcuts.toggle ? ' (Ctrl+Shift+H)' : '')
     el('shortcut-hint').textContent = [
       s.shortcuts.mark && 'Ctrl+Shift+M Mark',
-      s.shortcuts.stop ? 'Ctrl+Shift+R Stop' : 'Right-click Repro in the tray to stop',
+      s.shortcuts.stop ? 'Ctrl+Shift+R Stop' : linux ? 'Reopen Repro to stop' : 'Right-click Repro in the tray to stop',
     ].filter(Boolean).join(' · ')
   }
 
@@ -329,6 +348,7 @@ async function openFolderPicker(useCurrent = false) {
 
 async function openScreenPicker() {
   if (pickingScreen) return
+  if (current?.portal) return beginSelectedScreen('portal')
   const request = Symbol()
   pickingScreen = request
   const grid = el('picker-grid')
@@ -358,6 +378,8 @@ async function openScreenPicker() {
     images.set(src.id, img)
     btn.title = src.name
     img.alt = ''
+    if (src.thumbnail) img.src = src.thumbnail
+    else if (current?.platform === 'linux') img.hidden = true
     const span = document.createElement('span')
     span.textContent = src.name
     btn.append(img, span)
@@ -367,6 +389,7 @@ async function openScreenPicker() {
   // Windows blocks the main process while starting preview enumeration. Let the
   // window expand and give quick selections a chance to skip that work entirely.
   await scheduleResize()
+  if (current?.platform === 'linux') return
   await new Promise(resolve => setTimeout(resolve, 600))
   if (pickingScreen !== request) return
   const previews = await desktop.listSources(true).catch(() => [])
@@ -395,12 +418,14 @@ async function beginSelectedScreen(sourceId: string) {
       onTelemetry: (sec, markers) => {
         void desktop.updateCaptureState({ elapsedSec: sec, markers })
       },
-      onTrackEnded: () => {
+      onInterrupted: () => {
         void stopRecording(false)
       },
     })
   } catch (error) {
-    await desktop.updateCaptureState({ error: error instanceof Error ? error.message : 'Screen capture failed.' })
+    await desktop.updateCaptureState({ error: sourceId === 'portal' && error instanceof DOMException
+      ? 'Nothing was shared. Try again, or check PipeWire and your desktop portal.'
+      : error instanceof Error ? error.message : 'Screen capture failed.' })
   }
 }
 
@@ -409,6 +434,7 @@ async function beginAndroid() {
   try {
     activeCapture = await startAndroidCapture({
       microphone: current.microphone,
+      onInterrupted: () => { void stopRecording(false) },
       onTelemetry: (sec, markers) => {
         void desktop.updateCaptureState({ elapsedSec: sec, markers })
       },
@@ -515,13 +541,26 @@ function renderReview(s: DesktopBridgeState) {
   }
   const { seconds, take, url } = review
   const countdown = seconds !== null
+  const draft = privateDraftForReview(review, s.workspace)
+  const notice = directSendNotice(take, s.workspace)
+  el('review-cloud').textContent = notice
+  el('review-cloud').hidden = !notice
+  el('review-draft').hidden = !draft
   const destination = take.delivery === 'codex' ? 'Run Codex' : take.delivery === 'mcp' ? 'Send to MCP' : 'Save draft'
-  el('review-title').textContent = (countdown ? `Sending in ${seconds}s` : 'Review') + ' · ' + destination + ' · ' + take.project
+  const timer = take.delivery === 'draft' ? 'Saving' : 'Sending'
+  el('review-title').textContent = take.interrupted ? 'Interrupted recording · ' + take.project
+    : (countdown ? `${timer} in ${seconds}s` : 'Review') + ' · ' + destination + ' · ' + take.project
   el('review-editor').hidden = countdown
   el('review-open').hidden = !countdown
-  send.hidden = !s.workspace?.media
-  el('review-help').hidden = send.hidden
-  el('review-cancel').textContent = send.hidden ? 'Keep on PC' : 'Cancel'
+  send.hidden = !s.workspace?.media || s.workspace.workspaceId !== take.workspaceId
+  send.textContent = take.delivery === 'draft' ? 'Save draft' : 'Send now'
+  el('review-discard').hidden = !take.interrupted
+  el('review-help').hidden = send.hidden && !take.interrupted
+  el('review-help').textContent = take.interrupted
+    ? 'The clip may be incomplete. No agent will receive it.'
+    : draft ? 'Save a private draft to trim or redact in the library. Cancel keeps the recording on this PC.'
+      : 'Cancel keeps this recording on your PC.'
+  el('review-cancel').textContent = send.hidden || take.interrupted ? 'Keep on PC' : 'Cancel'
   if (countdown) return
 
   if (video.src !== url) {
@@ -569,13 +608,15 @@ function renderReview(s: DesktopBridgeState) {
 el('send-mode').onchange = event => {
   void desktop.setSendMode((event.target as HTMLSelectElement).value as SendMode)
 }
-function reviewAction(action: 'send' | 'cancel' | 'review') {
+function reviewAction(action: ReviewAction) {
   if (!current?.review) return
   video.pause()
   void desktop.reviewAction(current.review.take.id, action)
 }
 el('review-open').onclick = () => reviewAction('review')
+el('review-draft').onclick = () => reviewAction('draft')
 el('review-cancel').onclick = () => reviewAction('cancel')
+el('review-discard').onclick = () => reviewAction('discard')
 send.onclick = () => reviewAction('send')
 
 el('project-select').addEventListener('change', event => {

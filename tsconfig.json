@@ -15,5 +15,5 @@
     "jsx": "react-jsx",
     "types": ["node", "vite/client"]
   },
-  "include": ["web", "server", "shared", "tests", "e2e", "scripts", "vite.config.ts", "playwright.config.ts"]
+  "include": ["web", "server", "shared", "tests", "e2e", "scripts", "vite.config.ts", "playwright*.config.ts"]
 }

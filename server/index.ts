@@ -36,7 +36,7 @@ if (config.dev) {
     server: {
       middlewareMode: true, ws: { server },
       fs: { deny: [...privatePaths, config.dataDir + '/**'] },
-      watch: { ignored: [config.dataDir + '/**', '**/artifacts/**', '**/android/**', '**/ios/**', '**/macos/**', '**/windows/**'] },
+      watch: { ignored: [config.dataDir + '/**', '**/artifacts/**', '**/android/**', '**/ios/**', '**/macos/**', '**/windows/**', '**/linux/**'] },
     },
   })
   app.use(vite.middlewares)

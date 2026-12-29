@@ -13,6 +13,7 @@ import { AfterRecording } from './AfterRecording.tsx'
 import type { Delivery, Fields, Upload as Transfer } from './uploads.ts'
 
 interface RecorderProps {
+  notice: string
   delivery: Delivery
   repository?: Repository
   setDelivery: (mode: 'draft' | 'mcp' | 'codex') => void
@@ -158,11 +159,11 @@ export function DeliveryMenu({ delivery, repository, setDelivery, disabled = fal
   </div>
 }
 
-export function Recorder({ delivery, repository, setDelivery, createUpload, filePicker, notify, onActive, onHide, media }: RecorderProps) {
+export function Recorder({ delivery, repository, setDelivery, createUpload, filePicker, notify, onActive, onHide, media, notice }: RecorderProps) {
   const [prefs, setPrefs] = useState<CapturePreferences>(() => ({ ...defaultPreferences, ...readSetting('capture', {}) }))
   const current = useRef<Capture | null>(null)
   const [session, setSession] = useState<Capture>()
-  const [review, setReview] = useState<{ fields: Fields; source: Blob; job: Transfer }>()
+  const [review, setReview] = useState<{ fields: Fields; source: Blob; job: Transfer; localOnly: boolean }>()
   const [waiting, setWaiting] = useState(false)
   const [discard, setDiscard] = useState(false)
   const [problem, setProblem] = useState('')
@@ -186,9 +187,9 @@ export function Recorder({ delivery, repository, setDelivery, createUpload, file
   }
 
   const start = async () => {
-    if (review || current.current || !media) return
+    if (review || current.current) return
     setProblem('')
-    if (!supported) return filePicker()
+    if (!supported) return media ? filePicker() : undefined
     setWaiting(true)
     onActive(true)
     const session = new Capture(prefs, delivery, createUpload(), {
@@ -198,9 +199,9 @@ export function Recorder({ delivery, repository, setDelivery, createUpload, file
         setSession(undefined)
         setWaiting(false)
         setDiscard(false)
-        setReview({ fields, source: session.upload.preview(), job: session.upload })
+        setReview({ fields, source: session.upload.preview(), job: session.upload, localOnly: session.localOnly })
       }, warn: notify,
-    })
+    }, !media)
     current.current = session
     try {
       await session.start()
@@ -266,8 +267,11 @@ export function Recorder({ delivery, repository, setDelivery, createUpload, file
   }
 
   if (review) return <AfterRecording initial={review.fields} source={review.source} countdown={prefs.after !== 'review'}
-    finish={(fields, local) => {
-      review.job.finish(fields, local)
+    localOnly={review.localOnly} notice={notice}
+    warning={current.current?.storageWarning} annotate={markers => review.job.annotate(markers)}
+    finish={(fields, intent) => {
+      review.job.finish(fields, review.localOnly || intent === 'download' ? 'review' : intent)
+      if (intent === 'download') review.job.download()
       setReview(undefined)
       finish()
     }} />
@@ -300,7 +304,7 @@ export function Recorder({ delivery, repository, setDelivery, createUpload, file
           <div className="standby">
             <div className="clock" aria-label="0 minutes 0 seconds">00<span>:</span>00</div>
             <div className="ready">{waiting ? <Spinner /> : <i className="dot" />}
-              {waiting ? 'Waiting for access' : !media ? 'Setup required' : supported ? 'Ready to record' : 'Ready to upload'}
+              {waiting ? 'Waiting for access' : !media ? (supported ? 'Browser only' : 'Setup required') : supported ? 'Ready to record' : 'Ready to upload'}
             </div>
           </div>
         </>}
@@ -330,8 +334,9 @@ export function Recorder({ delivery, repository, setDelivery, createUpload, file
             </Menu>
           </div>
           <div className="separator" />
-          <DeliveryMenu delivery={delivery} repository={repository} setDelivery={setDelivery} disabled={waiting} />
-          <button className="record-button" type="button" onClick={() => void start()} disabled={!media || waiting}>
+          {media ? <DeliveryMenu delivery={delivery} repository={repository} setDelivery={setDelivery} disabled={waiting} />
+            : supported && <div className="destination"><span>On stop</span>Keep in browser</div>}
+          <button className="record-button" type="button" onClick={() => void start()} disabled={(!supported && !media) || waiting}>
             {waiting ? <Spinner /> : supported ? <span className="record-icon" /> : <Upload size={17} />}
             {waiting ? 'Connecting…' : supported ? 'Start recording' : 'Choose video'}
             {!waiting && supported && <kbd>R</kbd>}
@@ -339,7 +344,7 @@ export function Recorder({ delivery, repository, setDelivery, createUpload, file
         </>}
       </div>
     </div>
-    {!session && supported && <label className="after-mode">After recording
+    {!session && supported && media && <label className="after-mode">After recording
       <select disabled={waiting} value={prefs.after ?? 'countdown'}
         onChange={e => change({ after: e.target.value as CapturePreferences['after'] })}>
         <option value="countdown">5-second countdown</option>
@@ -347,9 +352,14 @@ export function Recorder({ delivery, repository, setDelivery, createUpload, file
         <option value="immediate">Send immediately</option>
       </select>
     </label>}
+    {media && !session && notice && <p className="subtle delivery-notice">{notice}</p>}
+    {session?.storageWarning && <p role="alert" className="capture-warning"><CircleAlert size={16} />{session.storageWarning}</p>}
     {(!media || problem || !supported) && <p role="alert" className="capture-warning"><CircleAlert size={16} />
-      {!media ? 'Install FFmpeg and FFprobe, then restart Repro to process recordings.' :
-        problem || 'Screen capture needs a supported desktop browser over HTTPS or localhost. You can upload a video here.'}</p>}
+      {problem || (!media
+        ? supported
+          ? 'You can record and download here. Install FFmpeg and FFprobe, then restart Repro to save drafts or send clips.'
+          : 'Use a supported desktop browser over HTTPS or localhost to record, or install FFmpeg and FFprobe to upload.'
+        : 'Screen capture needs a supported desktop browser over HTTPS or localhost. You can upload a video here.')}</p>}
     {waiting && <button type="button" className="cancel-prompt" onClick={() => current.current?.stop(true)}>Cancel recording</button>}
     {session && floating && createPortal(<LiveControls session={session} floating />, floating.document.body)}
     {discard && session && <Confirmation icon={<CircleStop />} title="Discard recording?" action="Discard" close={() => setDiscard(false)}

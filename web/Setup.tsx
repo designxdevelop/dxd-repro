@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import {
   ArrowRight, Check, CircleHelp, CornerDownLeft, FileVideo, FolderOpen, GitBranch, GitFork,
-  KeyRound, Laptop, LockKeyhole, LogOut, Pencil, Plus, ShieldCheck, SquareTerminal, Trash2, Unplug, X,
+  KeyRound, Laptop, ListChecks, LockKeyhole, LogOut, Pencil, Plus, ShieldCheck, SquareTerminal, Trash2, Unplug, X,
 } from 'lucide-react'
 import { DEFAULT_PROJECT, MAX_REPO_BATCH, type Connection, type Repository, type Workspace } from '../shared/types.ts'
 import { desktop, desktopFolderPicker, desktopSessionChanged } from './desktop.ts'
@@ -307,7 +307,7 @@ export function Connections({ workspace, project, close, changed, defaultTab = '
         {workspace.projects.map(name => <option key={name} value={name}>{name}</option>)}
       </select></label>
       <p className="hint"><LockKeyhole size={15} />Repro saves a key on this computer. Codex can read, reply to and update shared recordings {scope ? `in ${scope}` : 'across all projects'}. Drafts stay private.</p>
-      {!configured && <p className="subtle">The Mac app includes Node.js. A checkout needs Node.js 24.2+ on the Codex host’s PATH.</p>}
+      {!configured && <p className="subtle">The desktop apps include Node.js. A checkout needs Node.js 24.2+ on the Codex host’s PATH.</p>}
       <div className="actions">
         <button type="button" className="quiet" disabled={busy} onClick={() => { setManual(true); setError('') }}>Set up manually</button>
         <button type="button" className="primary" disabled={busy} onClick={() => configured ? setReplacing({ project: scope || null }) : void install(scope || null)}>
@@ -334,7 +334,7 @@ export function Connections({ workspace, project, close, changed, defaultTab = '
       {plugin ? <>
         <div><h3>1. {configured ? 'Replace the saved connection from the original checkout' : 'Run this in the original Repro checkout'}</h3>
           <Snippet text={command} />
-          <p className="subtle">Paste the key at the hidden terminal prompt. {!configured && <>To replace a saved connection, append <code> -- --replace</code>. </>}For a Mac app install, use the installer in that same app bundle.</p>
+          <p className="subtle">Paste the key at the hidden terminal prompt. {!configured && <>To replace a saved connection, append <code> -- --replace</code>. </>}For a desktop install, use the installer in that same app bundle.</p>
         </div>
         <div><h3>2. Start a new Codex conversation</h3><Snippet text="Open my Repro inbox." /></div>
       </> : <>
@@ -382,6 +382,10 @@ export function Connections({ workspace, project, close, changed, defaultTab = '
 export function Help({ workspace, close, changed, openSettings }: Pick<Props, 'workspace' | 'close' | 'changed' | 'openSettings'>) {
   return <Modal title="Using Repro" close={close} icon={<CircleHelp size={19} />}>
     <div className="guide">
+      {openSettings && <div><ListChecks /><div><strong>Before you record</strong><p>
+        <button type="button" className="text-button" onClick={openSettings}>Open Settings</button>
+        {workspace.localAgent === 'remote' ? ' to test browser permissions.' : ' and choose Run checks to test the sample, repository and Codex sign-in.'}
+      </p></div></div>}
       <div><GitBranch /><div><strong>Workspaces</strong><p>Use Add repository to save one or more Git folders. Each workspace keeps its own recordings and On stop setting. To pick a repo later, save a draft and open Send to repository.</p></div></div>
       <div><Laptop /><div><strong>Run Codex on stop</strong><p>Connect a local Git repo and choose review or edit access. Stop recording to launch Codex there. Check the reply and any local changes before marking it resolved.</p></div></div>
       <div><McpIcon /><div><strong>Send to MCP</strong><p>Choose Codex &amp; MCP to set up the Codex plugin, Claude Code, Cursor, or another client. Queued videos wait for a connected agent to pick them up.</p></div></div>

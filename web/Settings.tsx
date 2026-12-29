@@ -2,18 +2,20 @@ import { useState } from 'react'
 import { Check, Download, KeyRound, Mic, SlidersHorizontal, Smartphone, Terminal, Trash2 } from 'lucide-react'
 import type { Workspace } from '../shared/types.ts'
 import { api, message } from './api.ts'
+import { Diagnostics } from './Diagnostics.tsx'
 import type { Changed } from './Setup.tsx'
 import { Modal, Spinner, Toggle } from './ui.tsx'
 
 type Props = {
   workspace: Workspace
+  project: string
   close: () => void
   changed: Changed
   openDevices: () => void
   notify: (text: string) => void
 }
 
-export function Settings({ workspace, close, changed, openDevices, notify }: Props) {
+export function Settings({ workspace, project, close, changed, openDevices, notify }: Props) {
   const { transcriptionInfo: info, settings } = workspace
   const local = workspace.localAgent !== 'remote'
   const hasKey = Boolean(settings.openaiKeySource)
@@ -22,6 +24,9 @@ export function Settings({ workspace, close, changed, openDevices, notify }: Pro
   const [busy, setBusy] = useState(false)
   const [downloading, setDownloading] = useState(false)
   const [error, setError] = useState('')
+  const repo = workspace.repositories.find(item => item.project === project)
+  const checksKey = JSON.stringify([workspace.workspaceId, project, repo?.id, repo?.repo, repo?.apply, repo?.allowDirty,
+    workspace.localAgent, settings.codexBin])
 
   async function savePatch(patch: Record<string, unknown>, toastText?: string) {
     setBusy(true)
@@ -66,6 +71,7 @@ export function Settings({ workspace, close, changed, openDevices, notify }: Pro
 
   return <Modal title="Settings" close={() => { if (!busy && !downloading) close() }} icon={<SlidersHorizontal size={19} />}>
     <div className="stack settings-modal">
+      <Diagnostics key={checksKey} workspace={workspace} project={project} disabled={busy || downloading} />
       <section className="settings-section">
         <div className="settings-head">
           <h3><Mic size={15} />Speech transcription</h3>
@@ -83,14 +89,14 @@ export function Settings({ workspace, close, changed, openDevices, notify }: Pro
           </div>
         )}
         {local && !info.whisperCli && (
-          <p className="subtle">For offline speech recognition, run <code>brew install openai-whisper</code>, or enable OpenAI transcription below.</p>
+          <p className="subtle">For offline transcription, run <code>brew install openai-whisper</code> on macOS or <code>pipx install openai-whisper</code> on Linux or Windows. Make sure <code>whisper</code> is on PATH.</p>
         )}
         {local && (
           <div className="setting-block">
             <div>
               <strong>Transcribe with OpenAI API</strong>
               <p>{hasKey
-                ? 'Fallback when local Whisper is unavailable. Sends extracted narration audio to OpenAI.'
+                ? 'When local Whisper is unavailable, direct handoffs send narration to OpenAI. Private drafts ask first.'
                 : 'Add an OpenAI API key below to enable cloud speech transcription.'}</p>
             </div>
             <Toggle label="Transcribe with OpenAI API" checked={info.openAiTranscription}
@@ -109,7 +115,7 @@ export function Settings({ workspace, close, changed, openDevices, notify }: Pro
               {settings.openaiKeySource === 'settings' ? 'Saved in workspace' : settings.openaiKeySource === 'env' ? 'From environment' : 'Not set'}
             </span>
           </div>
-          <p className="subtle">Enables Astra video review and optional speech transcription immediately—no restart or <code>.env</code> edits required.</p>
+          <p className="subtle">Use this key for Astra video review. Enable speech transcription separately above. Both services can incur API charges.</p>
           <form className="path-field" onSubmit={event => { event.preventDefault(); void saveApiKey() }}>
             <input type="password" aria-label="OpenAI API key" autoComplete="off" spellCheck={false}
               placeholder={settings.openaiKeySource === 'settings' ? 'Replace saved key (sk-…)' : 'sk-…'}
@@ -133,7 +139,7 @@ export function Settings({ workspace, close, changed, openDevices, notify }: Pro
             <h3><Terminal size={15} />Codex CLI</h3>
             <span className={'status ' + (workspace.localAgent === 'ready' ? 'success' : 'bad')}>
               {workspace.localAgent === 'ready' ? <Check size={13} /> : <i className="dot" />}
-              {workspace.localAgent === 'ready' ? 'Ready' : 'Not found'}
+              {workspace.localAgent === 'ready' ? 'Installed' : 'Not found'}
             </span>
           </div>
           <form className="path-field" onSubmit={event => {
@@ -152,7 +158,7 @@ export function Settings({ workspace, close, changed, openDevices, notify }: Pro
         <div className="settings-head">
           <h3><Smartphone size={15} />Mobile pairing (Beta)</h3>
         </div>
-        <p className="subtle">Tip: Capture iPhone &amp; Android screens over USB directly from the Mac menu bar—no phone app required.</p>
+        <p className="subtle">For USB capture, use the desktop recorder. Mac supports iPhone and Android. Linux and Windows support Android.</p>
         <div className="actions settings-devices">
           <button type="button" className="secondary" disabled={busy || downloading} onClick={openDevices}>
             <Smartphone size={15} />Open Wi-Fi phone pairing…

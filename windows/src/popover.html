@@ -136,6 +136,7 @@
           </div>
           <p id="notice-text" class="muted small" hidden></p>
           <button id="transcription-link" type="button" class="link-btn small" hidden>Speech transcription is off · Set up in Settings</button>
+          <select id="outbox-select" class="ctrl" aria-label="Saved recording" hidden></select>
           <div id="outbox-row" class="outbox-row" hidden>
             <button id="outbox-folder-btn" type="button" class="link-btn small"></button>
             <button id="outbox-retry-btn" type="button" class="link-btn small" hidden>Retry upload</button>
@@ -188,9 +189,12 @@
           <div id="review-list"></div>
           <p id="review-error" class="error-text small" role="alert" hidden></p>
         </div>
+        <p id="review-cloud" class="muted small" hidden></p>
         <div class="live-actions">
           <button id="review-cancel" class="ghost">Cancel</button>
+          <button id="review-discard" class="ghost" hidden>Discard</button>
           <button id="review-open" class="secondary">Review</button>
+          <button id="review-draft" class="secondary" aria-describedby="review-help" hidden>Save draft</button>
           <button id="review-send" class="cta">Send now</button>
         </div>
         <span id="review-help" class="muted small">Cancel keeps this recording on your PC.</span>

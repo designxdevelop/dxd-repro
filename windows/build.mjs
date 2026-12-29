@@ -100,4 +100,4 @@ await Promise.all([
   writeFile(join(dist, 'tray-active-16.png'), renderTrayPng(16, true)),
   writeFile(join(dist, 'tray-active-32.png'), renderTrayPng(32, true)),
 ])
-console.log('Built Repro Windows desktop bundle in ' + resolve(dist))
+console.log('Built Repro Electron desktop bundle in ' + resolve(dist))

@@ -1,3 +1,6 @@
+import type { HandoffReceipt } from './handoffs.ts'
+import type { Redaction } from './redaction.ts'
+
 export type FeedbackStatus = 'queued' | 'in_progress' | 'resolved'
 // Coordinates are fractions of the displayed video, excluding letterboxing.
 export type Marker = TimedText & { x?: number; y?: number }
@@ -31,6 +34,17 @@ export type AgentRun = {
   analysis?: { state: 'running' } | { state: 'ready'; text: string }
 }
 
+// Owner-only comparison. A follow-up never joins the original agent handoff.
+export type Verification = {
+  recordingId: string
+  originalMs: number
+  followUpMs: number
+  note: string
+  decision: 'pending' | 'verified' | 'reopened'
+  updatedAt: string
+  receiptId?: string
+}
+
 export interface Recording {
   id: string
   title: string
@@ -40,6 +54,7 @@ export interface Recording {
   source: 'screen' | 'upload'
   durationMs: number
   hasAudio: boolean
+  originalAvailable?: boolean
   width: number
   height: number
   transcript: TimedText[]
@@ -52,6 +67,12 @@ export interface Recording {
   error: string | null
   sendWhenReady?: boolean
   run?: AgentRun
+  receipt?: HandoffReceipt
+  verification?: Verification
+  reviewCopy?: boolean
+  // Retain the render job only until the independent, edited MP4 is ready.
+  pendingEdit?: { sourceId: string; edits: Redaction }
+  cloudSpeech?: boolean
 }
 
 export type Feedback = Recording & { status: FeedbackStatus; sharedAt: string }

@@ -30,7 +30,7 @@ export PATH=/usr/bin:/bin:/usr/sbin:/sbin
   --enable-parser=aac,h264,hevc,vp8,vp9,opus,mpegaudio,av1,mpeg4video,mjpeg \
   --enable-decoder=h264,hevc,vp8,vp9,mjpeg,mpeg4,prores,aac,aac_latm,alac,flac,opus,vorbis,mp3,mp3float,pcm_s16le,pcm_s16be,pcm_f32le,pcm_s24le \
   --enable-encoder=mjpeg,aac,pcm_s16le,h264_videotoolbox \
-  --enable-filter=amix,apad,aformat,aresample,asetpts,asplit,atrim,crop,fps,format,hflip,null,scale,select,setpts,setsar,split,tpad,transpose,trim,vflip \
+  --enable-filter=amix,apad,aformat,aresample,asetnsamples,asetpts,asidedata,asplit,atrim,crop,drawbox,fps,format,hflip,null,scale,select,setpts,setsar,settb,sidedata,split,tpad,transpose,trim,vflip,volume \
   --enable-bsf=aac_adtstoasc,h264_mp4toannexb,hevc_mp4toannexb,extract_extradata
 make -j"${REPRO_MEDIA_JOBS:-6}" ffmpeg ffprobe
 for tool in ffmpeg ffprobe; do
@@ -44,6 +44,10 @@ done
 cp COPYING.LGPLv2.1 "$dest/FFmpeg.txt"
 cp LICENSE.md "$dest/FFmpeg-components.md"
 "$dest/ffmpeg" -hide_banner -encoders 2>&1 | grep 'h264_videotoolbox'
+filters=$("$dest/ffmpeg" -hide_banner -filters 2>&1)
+for filter in asetnsamples asidedata drawbox settb sidedata volume; do
+  grep -q " $filter " <<< "$filters" || { echo "Missing privacy filter $filter" >&2; exit 1; }
+done
 # Whisper decodes Repro's narration WAV with exactly this command.
 printf 'RIFF$\0\0\0WAVEfmt \20\0\0\0\1\0\1\0\200>\0\0\0}\0\0\2\0\20\0data\0\0\0\0' > "$build/probe.wav"
 "$dest/ffmpeg" -nostdin -threads 0 -i "$build/probe.wav" -f s16le -ac 1 -acodec pcm_s16le -ar 16000 - >/dev/null

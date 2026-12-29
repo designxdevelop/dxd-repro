@@ -1,5 +1,6 @@
-import { chmod, lstat, mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises'
+import { chmod, lstat, mkdir, mkdtemp, readdir, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join, resolve } from 'node:path'
+import { redactionError, type Redaction, type TimeRange } from '../shared/redaction.ts'
 import { MAX_BYTES, MAX_DURATION_MS, type Recording } from '../shared/types.ts'
 import { execCommand, findExecutable } from './exec.ts'
 
@@ -118,6 +119,7 @@ type Stream = {
   avg_frame_rate?: string
   r_frame_rate?: string
   duration?: string
+  nb_frames?: string
   disposition?: { attached_pic?: number }
   side_data_list?: { rotation?: number }[]
 }
@@ -126,7 +128,7 @@ async function inspect(file: string, signal?: AbortSignal, source: Recording['so
   const data = await mediaTool('ffprobe', [
     '-show_entries', [
       'format=duration,start_time', 'format_tags=major_brand',
-      'stream=index,codec_type,codec_name,profile,pix_fmt,width,height,channels,start_time,duration,avg_frame_rate,r_frame_rate',
+      'stream=index,codec_type,codec_name,profile,pix_fmt,width,height,channels,start_time,duration,avg_frame_rate,r_frame_rate,nb_frames',
       'stream_side_data=rotation', 'stream_disposition=attached_pic',
     ].join(':'),
     '-of', 'json', resolve(file),
@@ -148,8 +150,12 @@ async function inspect(file: string, signal?: AbortSignal, source: Recording['so
   // WebM from MediaRecorder frequently has no duration until it has been muxed.
   const seconds = Math.max(...[format.duration, video.duration, audio?.duration, secondary?.duration].map(d => Number(d) || 0))
   if (seconds * 1000 > MAX_DURATION_MS) throw new Error('Recordings must be 30 minutes or shorter.')
-  const delayed = source === 'screen' && Number(audio?.start_time) > Number(format.start_time ?? 0)
-  return { video, audio, secondary, delayed, width: video.width, height: video.height, durationMs: Math.round(seconds * 1000) }
+  const start = Number(format.start_time) || 0
+  const delayed = source === 'screen' && Number(audio?.start_time) > start
+  const videoStartMs = Math.max(0, Math.round((Number(video.start_time) - start) * 1e6) / 1000 || 0)
+  const videoEndMs = videoStartMs + (Number(video.duration) || seconds) * 1000
+  return { video, audio, secondary, delayed, videoStartMs, videoEndMs,
+    width: video.width, height: video.height, durationMs: Math.round(seconds * 1000) }
 }
 
 const fit = (size: number) =>
@@ -175,6 +181,18 @@ function audioOptions({ audio, secondary, delayed }: Awaited<ReturnType<typeof i
   return ['-filter_complex_threads', '2', '-filter_complex', graph, '-map', '[mix]', ...encode]
 }
 
+async function videoEncoder() {
+  // The self-contained Apple silicon build uses the system encoder. Source and
+  // standalone web installs continue to use the system FFmpeg with libx264.
+  const ffmpegPath = findExecutable('ffmpeg')
+  const nativeEncoder = process.platform === 'darwin'
+    && process.execPath.endsWith('/Contents/Helpers/node')
+    && ffmpegPath === join(dirname(process.execPath), 'ffmpeg')
+  return nativeEncoder
+    ? ['-c:v', 'h264_videotoolbox', '-allow_sw', '1', '-q:v', '72', '-profile:v', 'high']
+    : h264EncodeArgs(ffmpegPath)
+}
+
 export async function prepareVideo(
   inputPath: string, directory: string, signal?: AbortSignal, source: Recording['source'] = 'upload',
 ) {
@@ -184,41 +202,141 @@ export async function prepareVideo(
   const input = await inspect(inputPath, signal, source)
   const { video, width, height } = input
   // Normalize rotation and non-web pixel formats while keeping compatible tracks lossless.
-  // The self-contained Apple silicon build uses the system encoder. Source and
-  // standalone web installs continue to use the system FFmpeg with libx264.
-  const ffmpegPath = findExecutable('ffmpeg')
-  const nativeEncoder = process.platform === 'darwin'
-    && process.execPath.endsWith('/Contents/Helpers/node')
-    && ffmpegPath === join(dirname(process.execPath), 'ffmpeg')
-  const encode = nativeEncoder
-    ? ['-c:v', 'h264_videotoolbox', '-allow_sw', '1', '-q:v', '72', '-profile:v', 'high']
-    : await h264EncodeArgs(ffmpegPath)
   const copyVideo = video.codec_name === 'h264' && video.pix_fmt === 'yuv420p'
     && ['Baseline', 'Constrained Baseline', 'Main', 'High'].includes(video.profile ?? '')
     && !video.side_data_list?.some(item => item.rotation)
     && Math.max(width, height) <= 4096
 
+  return writeVideo(directory, [
+    '-i', resolve(inputPath), '-map', `0:${video.index}`, ...audioOptions(input),
+    ...(copyVideo ? ['-c:v', 'copy'] : [
+      ...await videoEncoder(),
+      '-vf', fit(2560), '-pix_fmt', 'yuv420p', '-fps_mode', 'vfr', '-enc_time_base:v', '1/60',
+    ]),
+  ], signal)
+}
+
+const editFps = 30
+const editFrames = (ms: number) => Math.ceil(ms * editFps / 1000)
+
+function overlaps(edit: TimeRange, kept: TimeRange) {
+  return edit.startMs < kept.endMs && edit.endMs > kept.startMs
+}
+
+function maskedVideo(input: Awaited<ReturnType<typeof inspect>>, edits: Redaction) {
+  const { startMs, endMs, masks } = edits
+  const { width, height, videoStartMs, videoEndMs } = input
+  const frames = editFrames(endMs - startMs)
+  const audioOnly = endMs <= videoStartMs || startMs >= videoEndMs
+  const tail = editFrames(Math.max(0, endMs - Math.max(videoEndMs, startMs)))
+  const filters = [
+    // A VFR screen frame can span a mask boundary or an entire trim. Sample
+    // the frame already visible at each tick, never a future frame.
+    'settb=1/1000000', audioOnly ? 'trim=end_frame=1' : `trim=end_pts=${endMs * 1000}`,
+    audioOnly ? 'setpts=PTS-STARTPTS' : `setpts='max(0,PTS-${startMs * 1000})'`,
+    `fps=${editFps}:start_time=0:round=up`,
+    // FFmpeg 7 can keep requesting infinite tpad frames after trim ends.
+    // Only pad audio-only gaps and two ticks of rounding at the output rate.
+    `tpad=stop_mode=clone:stop=${(audioOnly ? frames : tail) + 2}`, `trim=end_frame=${frames}`,
+    'sidedata=mode=delete', 'format=yuv420p',
+  ]
+  // fps and tpad repeat the first and last picture to fill audio-only gaps.
+  // Those copies would otherwise expose a picture outside its timed masks.
+  if (videoStartMs > startMs || videoEndMs < endMs) {
+    const from = editFrames(videoStartMs - startMs)
+    const until = editFrames(videoEndMs - startMs)
+    filters.push(`drawbox=0:0:iw:ih:black:t=fill:enable='lt(n,${from})+gte(n,${until})'`)
+  }
+  for (const mask of masks) {
+    if (!overlaps(mask, edits)) continue
+    // Round outward to chroma boundaries before scaling the picture. Cover
+    // every output frame whose display time intersects the selected interval.
+    const x = 2 * Math.floor(mask.x * width / 2)
+    const y = 2 * Math.floor(mask.y * height / 2)
+    const w = 2 * Math.ceil((mask.x + mask.width) * width / 2) - x
+    const h = 2 * Math.ceil((mask.y + mask.height) * height / 2) - y
+    const first = Math.floor((mask.startMs - startMs) * editFps / 1000)
+    const last = editFrames(mask.endMs - startMs) - 1
+    filters.push(`drawbox=x=${x}:y=${y}:w=${w}:h=${h}:color=black:t=fill:enable='between(n,${first},${last})'`)
+  }
+  return [...filters, fit(2560)].join(',')
+}
+
+function mutedAudio(audio: Stream | undefined, edits: Redaction) {
+  if (!audio) return
+  const { startMs, endMs, mutes } = edits
+  // Use fixed 10 ms blocks with a 50 ms margin on each side to cover AAC
+  // overlap. A fully muted interval removes the audio track altogether.
+  const blocks = mutes.filter(m => overlaps(m, edits)).map(m => ({
+    from: Math.floor((m.startMs - startMs) / 10) - 5,
+    to: Math.ceil((m.endMs - startMs) / 10) + 5,
+  })).sort((a, b) => a.from - b.from)
+  let covered = 0
+  for (const { from, to } of blocks) {
+    if (from > covered) break
+    covered = Math.max(covered, to)
+  }
+  if (covered * 10 >= endMs - startMs) return
+  // Align narration to the original video before sample-accurate trimming.
+  // FFmpeg normally ignores gaps under 100 ms. A skipped packet could then
+  // shift speech outside its mute. Correct timestamp gaps down to 1 ms.
+  const filters = [
+    'aresample=48000:async=1:first_pts=0:min_hard_comp=0.001:min_comp=0.001', `apad=whole_len=${endMs * 48}`,
+    `atrim=start_sample=${startMs * 48}:end_sample=${endMs * 48}`, 'asetpts=N/SR/TB', 'asidedata=mode=delete',
+  ]
+  if (blocks.length) {
+    const enabled = blocks.map(({ from, to }) => `between(n,${from},${to - 1})`).join('+')
+    filters.push('asetnsamples=n=480:p=0', `volume=0:enable='${enabled}'`)
+  }
+  return ['-map', `0:${audio.index}`, '-af', filters.join(','), '-c:a', 'aac', '-threads:a', '1', '-b:a', '128k']
+}
+
+// The source is the workspace's normalized MP4. Always encode a distinct
+// copy. Never copy packets, extra tracks, metadata, posters or transcripts.
+export async function renderRedaction(inputPath: string, directory: string, edits: Redaction, signal?: AbortSignal) {
+  signal?.throwIfAborted()
+  const file = await lstat(inputPath)
+  if (!file.isFile() || file.size < 1 || file.size > maxVideoBytes) throw new Error(invalidVideo)
+  const input = await inspect(inputPath, signal)
+  const error = redactionError(edits, { durationMs: input.durationMs, hasAudio: !!input.audio })
+  if (error) throw new RangeError(error)
+  await mkdir(directory, { recursive: true, mode: 0o700 })
+  if (!(await lstat(directory)).isDirectory() || (await readdir(directory)).length) {
+    throw new Error('Edited recordings need a new destination.')
+  }
+  const audio = mutedAudio(input.audio, edits)
+  return writeVideo(directory, [
+    '-i', resolve(inputPath), '-map', `0:${input.video.index}`, ...(audio ?? ['-an']),
+    ...await videoEncoder(), '-vf', maskedVideo(input, edits), '-pix_fmt', 'yuv420p',
+    '-fps_mode', 'passthrough', '-enc_time_base:v', `1/${editFps}`,
+  ], signal, { durationMs: edits.endMs - edits.startMs, hasAudio: Boolean(audio) })
+}
+
+async function writeVideo(
+  directory: string, args: string[], signal?: AbortSignal, expected?: { durationMs: number; hasAudio: boolean },
+) {
   await mkdir(directory, { recursive: true, mode: 0o700 })
   const staging = await mkdtemp(join(resolve(directory), '.prepare-'))
   const output = join(staging, 'video.mp4')
   const poster = join(staging, 'poster.jpg')
   try {
     await mediaTool('ffmpeg', [
-      '-i', resolve(inputPath), '-map', `0:${video.index}`, ...audioOptions(input),
+      ...args,
       '-map_metadata', '-1', '-map_metadata:s', '-1', '-map_chapters', '-1',
-      ...(copyVideo ? ['-c:v', 'copy'] : [
-        ...encode,
-        '-vf', fit(2560), '-pix_fmt', 'yuv420p', '-fps_mode', 'vfr', '-enc_time_base:v', '1/60',
-      ]),
       '-tag:v', 'avc1',
       // Encode one second beyond the limit so a stream without duration is
       // rejected by the second probe instead of silently truncating its feedback.
       '-t', String(MAX_DURATION_MS / 1000 + 1), '-fs', String(maxVideoBytes),
       '-movflags', '+faststart', output,
-    ], 'Could not convert this recording. Try exporting it as an H.264 MP4.', signal, 30 * 60_000)
+    ], expected ? 'Could not render these edits. Check FFmpeg and try again.'
+      : 'Could not convert this recording. Try exporting it as an H.264 MP4.', signal, 30 * 60_000)
     if ((await lstat(output)).size >= maxVideoBytes) throw new Error('The converted recording is too large.')
     const result = await inspect(output, signal)
     if (result.durationMs < 1) throw new Error(invalidVideo)
+    // A complete audio track can hide a truncated video in the MP4 duration.
+    if (expected && (Number(result.video.nb_frames) !== editFrames(expected.durationMs) ||
+      Math.abs(result.durationMs - expected.durationMs) > Math.ceil(1000 / editFps) ||
+      Boolean(result.audio) !== expected.hasAudio)) throw new Error('The edited recording is incomplete.')
     if (process.platform !== 'win32') await chmod(output, 0o600)
     await writeFile(poster, await jpeg(output, 0, 800, signal), { mode: 0o600 })
     signal?.throwIfAborted()

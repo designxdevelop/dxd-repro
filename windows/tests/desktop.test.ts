@@ -7,7 +7,7 @@ import { join } from 'node:path'
 import { test } from 'node:test'
 import { findAndroidTools, parseAdbDevices } from '../src/android.ts'
 import { Outbox } from '../src/outbox.ts'
-import { ReviewTimer, validMarkers } from '../src/review.ts'
+import { directSendNotice, privateDraftForReview, ReviewTimer, validMarkers } from '../src/review.ts'
 import { PrefsStore } from '../src/prefs.ts'
 import { WorkspaceRuntime } from '../src/runtime.ts'
 
@@ -136,7 +136,7 @@ test('parseAdbDevices, findAndroidTools and searchPath behave deterministically'
 
   const pathStr = WorkspaceRuntime.searchPath(join(dir, 'helpers'), dir, `${join(dir, 'helpers')}`)
   assert.ok(pathStr.includes(join(dir, 'helpers')))
-  assert.ok(pathStr.includes(tools))
+  assert.equal(pathStr.includes(tools), process.platform !== 'linux')
 })
 
 test('review countdown sends once at five seconds and stops on early action', t => {
@@ -157,6 +157,87 @@ test('review countdown sends once at five seconds and stops on early action', t 
   assert.equal(sent, 1)
   t.mock.timers.tick(5000)
   assert.equal(sent, 1)
+})
+
+test('a fresh Codex or MCP clip can become a private draft without changing preferences, even after a failed upload', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'repro-desktop-draft-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 3 }))
+  const workspace = { authenticated: true, workspaceId: 'ws-a', media: true }
+  const markers = [{ atMs: 200, text: 'Cart', x: 0.5, y: 0.3 }]
+  const prefs = new PrefsStore(dir)
+  const runtime = new WorkspaceRuntime({ resourcesDir: dir, supportDir: dir })
+  for (const delivery of ['codex', 'mcp'] as const) {
+    const box = new Outbox(dir)
+    const repositoryId = delivery === 'codex' ? 'repo-1' : undefined
+    const savedSelection = repositoryId ?? delivery
+    prefs.setWorkspace('ws-a', { project: 'Cart', delivery: { Cart: savedSelection } })
+    const original = box.begin({
+      workspaceId: 'ws-a', project: 'Cart', title: 'Checkout', notes: 'Test', source: 'screen',
+      delivery, repositoryId, ext: 'webm',
+    })
+    await box.writeChunk(original.id, Buffer.from('clip'))
+    const take = await box.finish(original, { id: original.id, markers, durationMs: 2000, discard: false })
+    assert.ok(take)
+    const review = { take, fresh: true }
+    assert.equal(privateDraftForReview({ ...review, fresh: false }, workspace), undefined)
+    assert.equal(privateDraftForReview(review, null), undefined)
+    assert.equal(privateDraftForReview(review, { ...workspace, workspaceId: 'ws-b' }), undefined)
+    assert.equal(privateDraftForReview(review, { ...workspace, media: false }), undefined)
+    const draft = privateDraftForReview(review, workspace)
+    assert.ok(draft)
+    assert.equal(take.delivery, delivery)
+    assert.equal(take.repositoryId, repositoryId)
+    assert.equal(draft.delivery, 'draft')
+    assert.equal('repositoryId' in draft, false)
+    assert.equal(draft.interrupted, undefined)
+    assert.equal(privateDraftForReview({ take: draft, fresh: true }, workspace), undefined)
+    const saved = box.finalizeTake(draft, draft.markers, draft.durationMs)
+    runtime.request = async () => { throw new Error('Offline') }
+    await assert.rejects(box.upload(saved, runtime), /Offline/)
+    const restarted = new Outbox(dir)
+    const [retry] = restarted.retryable(workspace)
+    assert.deepEqual(retry, saved)
+    let submissions = 0
+    runtime.request = async (url, init, workspaceId) => {
+      assert.equal(workspaceId, 'ws-a')
+      if (!init?.method) return Response.json({ offset: 0, completed: false })
+      if (init.method === 'PUT') return Response.json({ offset: 4 })
+      assert.equal(url, '/api/uploads/' + original.id + '/complete')
+      assert.deepEqual(JSON.parse(String(init.body)), {
+        project: 'Cart', title: 'Checkout', notes: 'Test', markers, source: 'screen', bytes: 4, share: false,
+      })
+      submissions++
+      return Response.json({})
+    }
+    await restarted.upload(retry, runtime)
+    assert.equal(submissions, 1)
+    assert.deepEqual(restarted.pending(), [])
+    assert.equal(new PrefsStore(dir).delivery('ws-a', 'Cart'), savedSelection)
+  }
+})
+
+test('the review disclosure follows the bound Astra checkout and optional cloud speech, never a draft', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'repro-desktop-notice-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const workspace = {
+    authenticated: true, workspaceId: 'ws-a', media: true, astra: true,
+    repositories: [{ id: 'repo-1', project: 'Cart', repo: '/cart', apply: false, astra: true }],
+  }
+  const speech = { ...workspace, transcriptionInfo: { engine: 'whisper' as const, openAiTranscription: true } }
+  const take = new Outbox(dir).begin({
+    workspaceId: 'ws-a', project: 'Cart', title: 'Test', notes: '', source: 'screen',
+    delivery: 'codex', repositoryId: 'repo-1', ext: 'mp4',
+  })
+  assert.match(directSendNotice(take, workspace), /OpenAI.*Astra/)
+  assert.equal(directSendNotice({ ...take, repositoryId: 'repo-2' }, workspace), '')
+  assert.equal(directSendNotice(take, { ...speech, workspaceId: 'ws-b' }), '')
+  assert.equal(directSendNotice(take, null), '')
+  assert.match(directSendNotice(take, speech), /Astra.*audio/)
+  const mcp = { ...take, delivery: 'mcp' as const, repositoryId: undefined }
+  assert.equal(directSendNotice(mcp, workspace), '')
+  assert.match(directSendNotice(mcp, speech), /OpenAI.*audio/)
+  assert.equal(directSendNotice({ ...take, delivery: 'draft' }, speech), '')
+  assert.equal(directSendNotice({ ...take, interrupted: true }, speech), '')
 })
 
 test('review accepts time-only marks and normalized pin pairs including edges', () => {

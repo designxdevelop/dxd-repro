@@ -9,9 +9,10 @@ import { RequestError, type Store } from './store.ts'
 const root = resolve(import.meta.dirname, '..')
 const script = join(root, 'scripts', 'install-plugin.mjs')
 const bundledDesktop = (process.platform === 'darwin' && process.execPath === resolve(root, '../../Helpers/node'))
+  || (process.platform === 'linux' && process.execPath === resolve(root, '../helpers/node'))
   || (process.platform === 'win32' && process.execPath.toLowerCase() === resolve(root, '../helpers/node.exe').toLowerCase())
 const fallback = bundledDesktop
-  ? `Check the Codex CLI and retry from the ${process.platform === 'win32' ? 'Windows' : 'Mac'} app you originally used to install Repro.`
+  ? 'Check the Codex CLI and retry from the desktop app you originally used to install Repro.'
   : 'Run npm run plugin:install in your original Repro checkout to set up Codex manually.'
 
 // One local Codex profile is shared across projects and workspace instances.

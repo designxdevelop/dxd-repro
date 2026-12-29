@@ -22,6 +22,12 @@ test('workspace only opens local app routes and keeps downloads separate', () =>
   ]) assert.equal(isWorkspacePage(origin, target), false, target)
 
   const video = origin + '/api/recordings/' + id + '/video'
+  const original = origin + '/api/recordings/' + id + '/original'
+  assert.equal(isVideoDownload(origin, original, 'original.webm'), true)
+  assert.equal(isVideoDownload(origin, original, 'original.bin'), true)
+  assert.equal(isVideoDownload(origin, original, 'original.exe'), false)
+  assert.equal(isVideoDownload(origin, original + '?path=1', 'original.mp4'), false)
+  assert.equal(isWorkspacePage(origin, original), false)
   assert.equal(isVideoDownload(origin, video + '?download=1', 'cart.mp4'), true)
   assert.equal(isVideoDownload(origin, origin + '/example.mp4?download=1', 'example.mp4'), true)
   assert.equal(isVideoDownload(origin, 'blob:' + origin + '/' + id, 'pending.webm'), true)

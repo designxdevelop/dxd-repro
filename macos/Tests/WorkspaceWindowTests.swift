@@ -43,6 +43,7 @@ struct WorkspaceWindowTests {
             #expect(!routes.isDownload(page))
         }
         for target in [base + "/example.mp4?download=1", base + "/api/recordings/\(id)/video?download=1",
+                       base + "/api/recordings/\(id)/original",
                        "blob:" + base + "/\(id)"] {
             #expect(routes.isDownload(URL(string: target)))
             #expect(!routes.isPage(URL(string: target)))
@@ -53,6 +54,7 @@ struct WorkspaceWindowTests {
                        "blob:http://127.0.0.1:43900/\(id)", "blob:file:///tmp/test.mp4",
                        "repro://record/screen", "repro://pair", base + "/api/workspace",
                        base + "/recordings/other", base + "/api/recordings/\(id)/video",
+                       base + "/api/recordings/\(id)/original?path=1",
                        base + "/api/recordings/\(id)/handoff?download=1", base + "/example.mp4"] {
             #expect(!routes.isPage(URL(string: target)), "Unexpected page: \(target)")
             #expect(!routes.isDownload(URL(string: target)), "Unexpected download: \(target)")

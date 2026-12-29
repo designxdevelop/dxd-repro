@@ -1,0 +1,4 @@
+Package {
+    name: "narration",
+    ffi: Ffi { symbols: ["has_sound"] },
+}

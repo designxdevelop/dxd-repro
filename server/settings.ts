@@ -117,9 +117,6 @@ export class SettingsStore {
           throw new RequestError(400, 'Enter a valid OpenAI API key without spaces.')
         }
         next.openaiApiKey = key
-        if (patch.openAiTranscription === undefined && this.data.openAiTranscription === undefined) {
-          next.openAiTranscription = true
-        }
       }
     }
 

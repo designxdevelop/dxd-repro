@@ -28,37 +28,130 @@ function chooseAudioMimeType(): string {
   return ''
 }
 
-export async function startScreenCapture(options: {
-  sourceId: string
+type CaptureHooks = {
   microphone: boolean
-  systemAudio: boolean
   onTelemetry: (sec: number, markers: Marker[]) => void
-  onTrackEnded: () => void
+  onInterrupted: () => void
+}
+
+// On PipeWire getDisplayMedia can resolve before the chooser has a decision.
+// The first decoded frame confirms the source. On cancellation the provisional
+// track ends without a frame, so never start the microphone or the recorder.
+async function waitForPortalFrame(stream: MediaStream) {
+  const track = stream.getVideoTracks()[0]
+  const video = document.createElement('video')
+  video.muted = true
+  const events = new AbortController()
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const cancel = () => reject(new DOMException('Nothing was shared.', 'AbortError'))
+      if (!track || track.readyState === 'ended') return cancel()
+      track.addEventListener('ended', cancel, { signal: events.signal })
+      video.addEventListener('error', cancel, { signal: events.signal })
+      video.addEventListener('loadeddata', () => resolve(), { signal: events.signal })
+      video.srcObject = stream
+      void video.play().catch(cancel)
+    })
+  } finally {
+    events.abort()
+    video.srcObject = null
+  }
+}
+
+async function microphoneStream() {
+  try {
+    return await navigator.mediaDevices.getUserMedia({ audio: true })
+  } catch {
+    throw new Error('Microphone unavailable. Allow access or turn the microphone off and try again.')
+  }
+}
+
+function record(take: OfflineTake, hooks: CaptureHooks, streams: MediaStream[], recorder?: MediaRecorder, audioCtx?: AudioContext): ActiveCapture {
+  const desktop = window.reproDesktop
+  const startMs = Date.now()
+  const markers: Marker[] = []
+  const elapsedSec = () => Math.floor((Date.now() - startMs) / 1000)
+  let stopped = false
+  let interrupted = false
+  let writeFailed = false
+  let queue = Promise.resolve()
+  let ended: Promise<void> | undefined
+
+  const interrupt = () => {
+    if (interrupted) return
+    interrupted = true
+    if (!stopped) hooks.onInterrupted()
+  }
+  if (recorder) {
+    // An error can leave the recorder inactive before it emits the final blob.
+    // Wait for its stop event, then drain all writes in order.
+    ended = new Promise<void>(resolve => {
+      recorder.addEventListener('stop', () => {
+        if (!stopped) interrupt()
+        resolve()
+      }, { once: true })
+    })
+    recorder.onerror = interrupt
+    recorder.ondataavailable = event => {
+      if (!event.data.size) return
+      queue = queue.then(async () => {
+        if (!writeFailed) await desktop.writeChunk(take.id, await event.data.arrayBuffer())
+      }).catch(() => {
+        writeFailed = true
+        interrupt()
+      })
+    }
+    recorder.start(500)
+  }
+  for (const stream of streams) {
+    for (const track of stream.getTracks()) track.addEventListener('ended', interrupt, { once: true })
+  }
+  const timer = window.setInterval(() => hooks.onTelemetry(elapsedSec(), markers), 250)
+
+  return {
+    elapsedSec,
+    markers: () => markers.slice(),
+    mark(text) {
+      if (stopped || markers.length >= 100) return null
+      const entry = { atMs: Math.max(0, Date.now() - startMs), text: text.trim().slice(0, 500) }
+      markers.push(entry)
+      hooks.onTelemetry(elapsedSec(), markers)
+      return entry
+    },
+    async stop(discard = false) {
+      if (stopped) return
+      stopped = true
+      const durationMs = Date.now() - startMs
+      window.clearInterval(timer)
+      if (recorder && recorder.state !== 'inactive') recorder.stop()
+      await ended
+      for (const stream of streams) stream.getTracks().forEach(track => track.stop())
+      if (audioCtx) await audioCtx.close().catch(() => {})
+      await queue
+      await desktop.finishTake({ id: take.id, markers, durationMs, discard, interrupted })
+    },
+  }
+}
+
+export async function startScreenCapture(options: CaptureHooks & {
+  sourceId: string
+  systemAudio: boolean
 }): Promise<ActiveCapture> {
   const desktop = window.reproDesktop
   const { mimeType, ext } = chooseMimeType()
-  const take: OfflineTake = await desktop.beginScreenTake({ sourceId: options.sourceId, ext })
+  const take = await desktop.beginScreenTake({ sourceId: options.sourceId, ext })
 
   let displayStream: MediaStream | undefined
   let micStream: MediaStream | undefined
   let audioCtx: AudioContext | undefined
-  let recorder: MediaRecorder | undefined
-  let timer: number | undefined
-  let queue: Promise<void> = Promise.resolve()
-
   try {
     displayStream = await navigator.mediaDevices.getDisplayMedia({
       video: true,
       audio: options.systemAudio,
     })
 
-    if (options.microphone) {
-      try {
-        micStream = await navigator.mediaDevices.getUserMedia({ audio: true })
-      } catch {
-        // Continue capture without mic if the microphone is unavailable or denied.
-      }
-    }
+    if (options.sourceId === 'portal') await waitForPortalFrame(displayStream)
+    if (options.microphone) micStream = await microphoneStream()
 
     const streams = [displayStream, ...(micStream ? [micStream] : [])]
     const audioTracks: MediaStreamTrack[] = []
@@ -80,141 +173,32 @@ export async function startScreenCapture(options: {
     if (mixedTrack) audioTracks.push(mixedTrack)
 
     const composed = new MediaStream([...displayStream.getVideoTracks(), ...audioTracks])
-    const startMs = Date.now()
-    const markers: Marker[] = []
-    let stopped = false
-
-    const enqueue = (blob: Blob) => {
-      if (!blob.size) return
-      queue = queue.then(async () => {
-        await desktop.writeChunk(take.id, await blob.arrayBuffer())
-      })
-    }
-
-    recorder = mimeType ? new MediaRecorder(composed, { mimeType, videoBitsPerSecond: 4_500_000 }) : new MediaRecorder(composed)
-    recorder.ondataavailable = event => enqueue(event.data)
-    const videoTrack = displayStream.getVideoTracks()[0]
-    videoTrack?.addEventListener('ended', () => {
-      if (!stopped) options.onTrackEnded()
-    }, { once: true })
-
-    recorder.start(500)
-    timer = window.setInterval(() => {
-      options.onTelemetry(Math.floor((Date.now() - startMs) / 1000), markers)
-    }, 250)
-
-    const cleanup = async () => {
-      if (timer !== undefined) window.clearInterval(timer)
-      for (const s of streams) {
-        for (const t of s.getTracks()) t.stop()
-      }
-      if (audioCtx) await audioCtx.close().catch(() => {})
-    }
-
-    return {
-      elapsedSec: () => Math.floor((Date.now() - startMs) / 1000),
-      markers: () => markers.slice(),
-      mark(text: string) {
-        if (stopped || markers.length >= 100) return null
-        const entry = { atMs: Math.max(0, Date.now() - startMs), text: text.trim().slice(0, 500) }
-        markers.push(entry)
-        options.onTelemetry(Math.floor((Date.now() - startMs) / 1000), markers)
-        return entry
-      },
-      async stop(discard = false) {
-        if (stopped) return
-        stopped = true
-        if (recorder && recorder.state !== 'inactive') {
-          await new Promise<void>(resolveStop => {
-            recorder!.addEventListener('stop', () => resolveStop(), { once: true })
-            recorder!.stop()
-          })
-        }
-        await cleanup()
-        await queue.catch(() => {})
-        await desktop.finishScreenTake({
-          id: take.id,
-          markers,
-          durationMs: Date.now() - startMs,
-          discard,
-        })
-      },
-    }
+    const recorder = mimeType ? new MediaRecorder(composed, { mimeType, videoBitsPerSecond: 4_500_000 }) : new MediaRecorder(composed)
+    return record(take, options, streams, recorder, audioCtx)
   } catch (error) {
-    if (timer !== undefined) window.clearInterval(timer)
     displayStream?.getTracks().forEach(t => t.stop())
     micStream?.getTracks().forEach(t => t.stop())
     if (audioCtx) await audioCtx.close().catch(() => {})
-    await desktop.finishScreenTake({ id: take.id, markers: [], durationMs: 0, discard: true }).catch(() => {})
+    await desktop.finishTake({ id: take.id, markers: [], durationMs: 0, discard: true }).catch(() => {})
     throw error
   }
 }
 
-export async function startAndroidCapture(options: {
-  microphone: boolean
-  onTelemetry: (sec: number, markers: Marker[]) => void
-}): Promise<ActiveCapture> {
+export async function startAndroidCapture(options: CaptureHooks): Promise<ActiveCapture> {
   const desktop = window.reproDesktop
-  let micStream: MediaStream | undefined
-  if (options.microphone) {
-    try {
-      micStream = await navigator.mediaDevices.getUserMedia({ audio: true })
-    } catch {
-      micStream = undefined
+  const micStream = options.microphone ? await microphoneStream() : undefined
+  let take: OfflineTake | undefined
+  try {
+    take = await desktop.beginAndroidTake(Boolean(micStream))
+    if (!micStream) return record(take, options, [])
+    const mimeType = chooseAudioMimeType()
+    const recorder = mimeType ? new MediaRecorder(micStream, { mimeType }) : new MediaRecorder(micStream)
+    return record(take, options, [micStream], recorder)
+  } catch (error) {
+    micStream?.getTracks().forEach(t => t.stop())
+    if (take) {
+      await desktop.finishTake({ id: take.id, markers: [], durationMs: 0, discard: false, interrupted: true }).catch(() => {})
     }
-  }
-
-  const take = await desktop.beginAndroidTake(Boolean(micStream))
-  const startMs = Date.now()
-  const markers: Marker[] = []
-  let stopped = false
-  let queue: Promise<void> = Promise.resolve()
-  let recorder: MediaRecorder | undefined
-
-  if (micStream) {
-    const audioMime = chooseAudioMimeType()
-    recorder = audioMime ? new MediaRecorder(micStream, { mimeType: audioMime }) : new MediaRecorder(micStream)
-    recorder.ondataavailable = event => {
-      if (!event.data.size) return
-      queue = queue.then(async () => {
-        await desktop.writeMicChunk(take.id, await event.data.arrayBuffer())
-      })
-    }
-    recorder.start(500)
-  }
-
-  const timer = window.setInterval(() => {
-    options.onTelemetry(Math.floor((Date.now() - startMs) / 1000), markers)
-  }, 250)
-
-  return {
-    elapsedSec: () => Math.floor((Date.now() - startMs) / 1000),
-    markers: () => markers.slice(),
-    mark(text: string) {
-      if (stopped || markers.length >= 100) return null
-      const entry = { atMs: Math.max(0, Date.now() - startMs), text: text.trim().slice(0, 500) }
-      markers.push(entry)
-      options.onTelemetry(Math.floor((Date.now() - startMs) / 1000), markers)
-      return entry
-    },
-    async stop(discard = false) {
-      if (stopped) return
-      stopped = true
-      window.clearInterval(timer)
-      if (recorder && recorder.state !== 'inactive') {
-        await new Promise<void>(resolveStop => {
-          recorder!.addEventListener('stop', () => resolveStop(), { once: true })
-          recorder!.stop()
-        })
-      }
-      micStream?.getTracks().forEach(t => t.stop())
-      await queue.catch(() => {})
-      await desktop.finishAndroidTake({
-        id: take.id,
-        markers,
-        durationMs: Date.now() - startMs,
-        discard,
-      })
-    },
+    throw error
   }
 }

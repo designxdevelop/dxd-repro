@@ -168,11 +168,16 @@ export async function downloadWhisperModel(signal?: AbortSignal): Promise<string
 
 // Whisper can invent a short phrase on an entirely silent microphone track.
 // The WAV we just encoded is signed 16-bit PCM with a 44-byte header.
+export function hasPcmSound(pcm: Buffer) {
+  for (let offset = 0; offset + 1 < pcm.length; offset += 2) {
+    if (Math.abs(pcm.readInt16LE(offset)) >= 4) return true
+  }
+  return false
+}
+
 async function hasSound(path: string, signal?: AbortSignal) {
   for await (const pcm of createReadStream(path, { start: 44, signal })) {
-    for (let offset = 0; offset + 1 < pcm.length; offset += 2) {
-      if (Math.abs(pcm.readInt16LE(offset)) >= 4) return true
-    }
+    if (hasPcmSound(pcm)) return true
   }
   return false
 }

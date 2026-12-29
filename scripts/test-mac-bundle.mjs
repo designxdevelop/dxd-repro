@@ -88,6 +88,8 @@ printf '%s\\n' 'Fixture reviewed.'
     assert.equal(initial.plugin, 'available')
     assert.equal(initial.recordings.length, 0)
     const project = 'General'
+    const setup = await api('diagnostics', 'POST', { project })
+    assert.equal(setup.media, 'ready')
     const binding = await api('repositories', 'POST', { project, repo, apply: false, astra: false })
     const mp4 = await readFile(join(root, 'dist/example.mp4'))
     const id = randomUUID()
@@ -108,10 +110,10 @@ printf '%s\\n' 'Fixture reviewed.'
     const names = (await client.listTools()).tools.map(tool => tool.name)
     for (const name of ['get_video', 'open_repro', 'list_feedback', 'start_screen_recording']) assert.ok(names.includes(name))
     const inbox = async () => (await client.callTool({ name: 'open_repro', arguments: {} })).structuredContent
-    async function waitFor(check) {
+    async function waitFor(check, recordingId = id) {
       const start = Date.now()
       while (Date.now() - start < 90_000) {
-        const item = (await api('workspace')).recordings.find(row => row.id === id)
+        const item = (await api('workspace')).recordings.find(row => row.id === recordingId)
         if (check(item)) return item
         assert.ok(item.status !== 'failed' && item.run?.state !== 'failed', 'Media processing or agent failed.')
         await delay(250)
@@ -127,8 +129,29 @@ printf '%s\\n' 'Fixture reviewed.'
     assert.deepEqual(report.transcript, item.transcript)
     assert.match(item.transcript.map(segment => segment.text).join(' '), /total|quantity|dollars/i)
     assert.equal((await inbox()).total, 0, 'Private run appeared in the MCP inbox.')
+    const copyId = randomUUID()
+    const keep = { startMs: 7000, endMs: 9500 }
+    await api('recordings/' + id + '/edits', 'POST', {
+      copyId, expectedUpdatedAt: item.updatedAt, title: 'Edited Mac clip',
+      edits: { ...keep, masks: [{ ...keep, x: .3, y: .2, width: .4, height: .5 }], mutes: [keep] },
+    })
+    const copy = await waitFor(row => row.status === 'draft', copyId)
+    assert.equal(copy.hasAudio, false)
+    assert.deepEqual(copy.markers, [{ atMs: 1100, text: '' }])
+    assert.deepEqual(copy.transcript, [])
+    assert.ok(!copy.receipt && !copy.sharedAt && !copy.run)
+    const confirmation = await api('recordings/' + id + '/verification', 'POST', {
+      decision: 'verified', expectedUpdatedAt: item.updatedAt, recordingId: copyId,
+      originalMs: 8100, followUpMs: 1100, note: 'Private comparison',
+    })
+    assert.equal(confirmation.status, 'resolved')
+    await api('recordings/' + id, 'PATCH', { action: 'unresolve', expectedUpdatedAt: confirmation.updatedAt })
     await api('recordings/' + id, 'PATCH', { action: 'share' })
     await waitFor(row => row.status === 'queued')
+    const history = await api('recordings/' + id + '/attempts')
+    assert.equal(history.length, 2)
+    assert.equal(history[0].receipt.state, 'queued')
+    assert.equal(history[1].reply, 'Fixture reviewed.')
     assert.equal((await inbox()).total, 1)
     const data = (await client.callTool({ name: 'get_video', arguments: { id } })).structuredContent
     assert.ok(data?.path.startsWith(base + '/'))

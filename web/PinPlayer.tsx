@@ -1,10 +1,11 @@
 import { useEffect, useState, type RefObject } from 'react'
 import type { Marker } from '../shared/types.ts'
 
-export function PinPlayer({ video, src, poster, title, markers, position, setPosition, place }: {
+export function PinPlayer({ video, src, poster, title, markers, position, setPosition, place, onError }: {
   video: RefObject<HTMLVideoElement | null>; src: string; poster?: string; title: string
   markers: Marker[]; position: number; setPosition: (ms: number) => void
   place?: (x: number, y: number) => void
+  onError?: () => void
 }) {
   const [frame, setFrame] = useState<{ left: number; top: number; width: number; height: number }>()
   useEffect(() => {
@@ -24,7 +25,7 @@ export function PinPlayer({ video, src, poster, title, markers, position, setPos
   }, [video, src])
   return <div className="pin-player">
     <video ref={video} className="player" controls={!place} playsInline preload="metadata" aria-label={title}
-      poster={poster} src={src} onTimeUpdate={event => setPosition(Math.round(event.currentTarget.currentTime * 1000))} />
+      poster={poster} src={src} onError={onError} onTimeUpdate={event => setPosition(Math.round(event.currentTarget.currentTime * 1000))} />
     {frame && <div className="pin-layer" style={frame}>
       {place && <button type="button" aria-label="Place pin on video" onClick={event => {
         const rect = event.currentTarget.getBoundingClientRect()

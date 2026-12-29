@@ -38,11 +38,12 @@ struct WorkspaceRoutes {
     func isDownload(_ url: URL?) -> Bool {
         guard let url else { return false }
         if url.scheme == "blob" { return url.absoluteString.hasPrefix("blob:" + origin.absoluteString + "/") }
-        guard isLocal(url), url.query == "download=1" else { return false }
-        if url.path == "/example.mp4" { return true }
+        guard isLocal(url) else { return false }
+        if url.path == "/example.mp4" { return url.query == "download=1" }
         let parts = url.pathComponents
-        return parts.count == 5 && parts[1] == "api" && parts[2] == "recordings" &&
-            UUID(uuidString: parts[3]) != nil && parts[4] == "video"
+        guard parts.count == 5, parts[1] == "api", parts[2] == "recordings",
+              UUID(uuidString: parts[3]) != nil else { return false }
+        return (parts[4] == "video" && url.query == "download=1") || (parts[4] == "original" && url.query == nil)
     }
 }
 
@@ -269,8 +270,9 @@ final class WorkspaceWindow: NSObject, NSWindowDelegate, WKNavigationDelegate, W
             return nil
         }
         let name = URL(fileURLWithPath: suggestedFilename).lastPathComponent
-        let ext = response.url?.scheme == "blob" ? (name as NSString).pathExtension.lowercased() : "mp4"
-        let type = ["mov", "webm"].contains(ext) ? ext : "mp4"
+        let original = response.url?.lastPathComponent == "original"
+        let ext = (name as NSString).pathExtension.lowercased()
+        let type = original && ext == "bin" ? "bin" : ["mov", "webm"].contains(ext) ? ext : "mp4"
         let file = await chooseDownload(window, (name as NSString).deletingPathExtension + "." + type, type)
         if file == nil { downloads.remove(download) }
         return file

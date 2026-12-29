@@ -1,5 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import type { CaptureSource, ConnectInput, DeliveryMode, DesktopBridgeState, DesktopSource, Marker, OfflineTake, SendMode } from './types.ts'
+import type { CaptureResult, CaptureSource, ConnectInput, DeliveryMode, DesktopBridgeState, DesktopSource, Marker, OfflineTake, ReviewAction, SendMode } from './types.ts'
 
 const api = {
   getState: (): Promise<DesktopBridgeState> => ipcRenderer.invoke('state:get'),
@@ -19,7 +19,7 @@ const api = {
   setProject: (project: string): Promise<void> => ipcRenderer.invoke('prefs:project', project),
   setDelivery: (delivery: DeliveryMode): Promise<void> => ipcRenderer.invoke('prefs:delivery', delivery),
   setSendMode: (mode: SendMode): Promise<void> => ipcRenderer.invoke('prefs:send-mode', mode),
-  reviewAction: (id: string, action: 'review' | 'send' | 'cancel'): Promise<void> =>
+  reviewAction: (id: string, action: ReviewAction): Promise<void> =>
     ipcRenderer.invoke('review:action', id, action),
   editMarkers: (id: string, markers: Marker[]): Promise<void> => ipcRenderer.invoke('review:markers', id, markers),
   setSource: (source: CaptureSource): Promise<void> => ipcRenderer.invoke('prefs:source', source),
@@ -32,12 +32,8 @@ const api = {
   beginScreenTake: (input: { sourceId: string; ext: 'mp4' | 'webm' }): Promise<OfflineTake> =>
     ipcRenderer.invoke('capture:begin-screen', input),
   writeChunk: (id: string, data: ArrayBuffer): Promise<void> => ipcRenderer.invoke('capture:chunk', id, data),
-  finishScreenTake: (input: { id: string; markers: Marker[]; durationMs: number; discard: boolean }): Promise<void> =>
-    ipcRenderer.invoke('capture:finish-screen', input),
   beginAndroidTake: (withMic: boolean): Promise<OfflineTake> => ipcRenderer.invoke('capture:begin-android', withMic),
-  writeMicChunk: (id: string, data: ArrayBuffer): Promise<void> => ipcRenderer.invoke('capture:mic-chunk', id, data),
-  finishAndroidTake: (input: { id: string; markers: Marker[]; durationMs: number; discard: boolean }): Promise<void> =>
-    ipcRenderer.invoke('capture:finish-android', input),
+  finishTake: (input: CaptureResult): Promise<void> => ipcRenderer.invoke('capture:finish', input),
   updateCaptureState: (input: { elapsedSec?: number; markers?: Marker[]; error?: string | null }): Promise<void> =>
     ipcRenderer.invoke('capture:telemetry', input),
   retryTake: (id: string): Promise<void> => ipcRenderer.invoke('outbox:retry', id),

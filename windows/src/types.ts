@@ -2,6 +2,7 @@ export type CaptureSource = 'display' | 'android'
 export type DeliveryMode = 'draft' | 'mcp' | 'codex'
 
 export type SendMode = 'immediate' | 'countdown' | 'review'
+export type ReviewAction = 'review' | 'send' | 'draft' | 'cancel' | 'discard'
 
 export interface Marker {
   x?: number
@@ -48,6 +49,7 @@ export interface WorkspaceState {
   workspaceId?: string
   media?: boolean
   transcription?: boolean
+  transcriptionInfo?: { engine: 'whisper' | 'openai' | 'none'; openAiTranscription: boolean }
   projects?: string[]
   repositories?: Repository[]
   recordings?: WorkspaceRecording[]
@@ -69,6 +71,16 @@ export interface OfflineTake {
   durationMs: number
   ext: 'mp4' | 'webm'
   createdAt: string
+  // A partial recording is only eligible for an explicitly reviewed draft.
+  interrupted?: boolean
+}
+
+export interface CaptureResult {
+  id: string
+  markers: Marker[]
+  durationMs: number
+  discard: boolean
+  interrupted?: boolean
 }
 
 export interface DesktopSource {
@@ -79,14 +91,15 @@ export interface DesktopSource {
 }
 
 export interface DesktopBridgeState {
-  platform: 'win32'
+  platform: 'win32' | 'linux'
+  portal: boolean
   workspace: WorkspaceState | null
   workspaceError: string | null
   signInRequired: boolean
   loading: boolean
   phase: 'idle' | 'selecting' | 'recording' | 'finishing' | 'sending' | 'review'
   sendMode: SendMode
-  review: { take: OfflineTake; url: string; seconds: number | null } | null
+  review: { take: OfflineTake; url: string; seconds: number | null; fresh: boolean } | null
   progress: number
   project: string
   delivery: DeliveryMode

@@ -451,3 +451,65 @@ test('allowDirty permits edits on dirty repos, agents.update edits in place, and
   assert.ok(diffCheck.changedFiles.includes('fix.txt'))
   assert.match(diffCheck.diff ?? '', /\+patched/)
 })
+
+test('lost acknowledgements launch once, while explicit reruns preserve replies, access, logs and diffs', async t => {
+  const f = await fixture(t, [
+    "const starts = require('node:path').join(process.cwd(), '..', 'starts.txt')",
+    "fs.appendFileSync(starts, 'x')",
+    "const n = fs.statSync(starts).size",
+    "if (args.includes('workspace-write')) fs.writeFileSync('fix.txt', 'revision ' + n + '\\n')",
+    "console.error('progress ' + n)",
+    "console.log('Answer ' + n)",
+  ].join('\n'))
+  const dir = join(f.root, 'workspace')
+  let store = new Store(dir)
+  let agents = new Agents(store, false, f.standIn, '')
+  cleanup(t, () => { agents.close(); store.close() })
+  const id = randomUUID()
+  const original = store.create({
+    ...f.item, id, project: 'General', status: 'draft', sharedAt: null,
+    durationMs: 3000, markers: [], transcript: [], transcriptState: 'silent', hasAudio: false,
+    verification: { recordingId: randomUUID(), originalMs: 0, followUpMs: 0, decision: 'verified',
+      updatedAt: new Date().toISOString(), note: 'Private comparison' },
+  })
+  mkdirSync(store.directory(id))
+  copyFileSync(await videoFixture(f.root), store.video(id))
+  const binding = await agents.bind({ project: f.item.project, repo: f.repo, apply: true, allowDirty: true })
+  const requestId = randomUUID()
+  const metadata = { title: f.item.title, project: f.item.project, notes: '', markers: [] }
+  const edits = { metadata, expectedUpdatedAt: original.updatedAt }
+  const accepted = agents.start(id, binding.id, edits, requestId)
+  assert.equal(accepted.verification, undefined)
+  assert.equal(accepted.receipt?.access, 'edit')
+  assert.equal(accepted.receipt?.repo, f.repo)
+  assert.equal(agents.start(id, binding.id, edits, requestId).receipt?.id, accepted.receipt?.id)
+  assert.equal(store.require(id).receipt?.state, 'running')
+  await t.waitFor(() => assert.equal(store.require(id).receipt?.state, 'replied'))
+  const first = store.require(id)
+  assert.equal(first.reply, 'Answer 1')
+  assert.match(first.run?.diff ?? '', /\+revision 1/)
+  assert.ok(!f.read().prompt.includes('Private comparison'))
+  assert.equal(agents.start(id, binding.id, edits, requestId).reply, 'Answer 1')
+  assert.throws(() => agents.start(id, randomUUID(), edits, requestId), /already received/)
+  await agents.update(binding.id, { apply: false })
+  for (const attempt of [2, 3]) {
+    agents.start(id, binding.id, undefined, randomUUID())
+    await t.waitFor(() => assert.equal(store.require(id).receipt?.state, 'replied'))
+    assert.equal(store.require(id).reply, 'Answer ' + attempt)
+    assert.ok(!f.read().prompt.includes('Answer 1'))
+  }
+  assert.throws(() => agents.start(id, binding.id, edits, requestId), /already received/)
+  agents.unlink(binding.id)
+  agents.close()
+  store.close()
+  store = new Store(dir)
+  agents = new Agents(store, false, f.standIn, '')
+  const attempts = store.attempts(id)
+  assert.deepEqual(attempts.map(row => row.reply), ['Answer 3', 'Answer 2', 'Answer 1'])
+  assert.deepEqual(attempts.map(row => row.receipt.access), ['review', 'review', 'edit'])
+  assert.deepEqual(attempts.map(row => row.run?.log), ['progress 3', 'progress 2', 'progress 1'])
+  assert.equal(attempts[2].receipt.repo, f.repo)
+  assert.equal(attempts[2].run?.diff, first.run?.diff)
+  assert.ok(!JSON.stringify(store.list()).includes('Answer 1'))
+  assert.equal(readFileSync(join(f.root, 'starts.txt'), 'utf8'), 'xxx')
+})

@@ -2,14 +2,18 @@ import { PinPlayer } from './PinPlayer.tsx'
 import { pinLabel } from '../shared/types.ts'
 import { useEffect, useRef, useState } from 'react'
 import {
-  ArrowDownToLine, ArrowLeft, Check, CheckCircle2, CircleAlert, ClipboardCopy, CopyPlus, Flag, GitBranch, Lock,
-  MessageSquareText, Pencil, RotateCcw, Square, SquareTerminal, Trash2, X,
+  ArrowDownToLine, ArrowLeft, Check, CheckCircle2, CircleAlert, ClipboardCopy, Columns2, CopyPlus, Eye, Flag, GitBranch, Lock,
+  MessageSquareText, Pencil, RotateCcw, Scissors, Square, SquareTerminal, Trash2, X,
 } from 'lucide-react'
 import { agentActive, MAX_MARKERS, type Metadata, type Recording, type Workspace } from '../shared/types.ts'
-import { api, message, time } from './api.ts'
+import { api, handoff, message, reviewVersion, time } from './api.ts'
+import { AttemptHistory, DiffView, EvidencePreview, ReceiptLine } from './Deliveries.tsx'
+import { PrivacyEditor } from './PrivacyEditor.tsx'
+import { CompareFix } from './Verification.tsx'
 import { SendToRepository, startRun } from './SendToRepository.tsx'
 import { DeleteRecording, Status, videoUrl } from './Library.tsx'
 import { Confirmation, IconButton, McpIcon, Spinner } from './ui.tsx'
+import type { Transfer } from './uploads.ts'
 
 interface ReviewProps {
   item: Recording
@@ -23,6 +27,9 @@ interface ReviewProps {
   notify: (message: string) => void
   refresh: () => Promise<unknown>
   makeCopy: () => Promise<void>
+  openRecording: (id: string) => void
+  uploadFollowUp: (file: File) => string
+  transfers: Transfer[]
   editing: (dirty: boolean) => void
 }
 
@@ -30,17 +37,8 @@ function metadata({ title, notes, markers, project }: Recording): Metadata {
   return { title, notes, markers, project }
 }
 
-function DiffView({ diff }: { diff: string }) {
-  return <pre className="diff-code">{diff.split('\n').map((line, index) => {
-    const cls = line.startsWith('+') && !line.startsWith('+++') ? 'diff-add'
-      : line.startsWith('-') && !line.startsWith('---') ? 'diff-del'
-      : line.startsWith('@@') ? 'diff-hunk'
-      : line.startsWith('diff ') || line.startsWith('---') || line.startsWith('+++') ? 'diff-meta' : ''
-    return <span key={index} className={cls}>{line + '\n'}</span>
-  })}</pre>
-}
-
-export function Review({ item, workspace, back, sessions, selectProject, connect, connections, openSettings, notify, refresh, makeCopy, editing }: ReviewProps) {
+export function Review({ item, workspace, back, sessions, selectProject, connect, connections, openSettings,
+  notify, refresh, makeCopy, editing, openRecording, uploadFollowUp, transfers }: ReviewProps) {
   const video = useRef<HTMLVideoElement>(null)
   const titleInput = useRef<HTMLInputElement>(null)
   const markersArea = useRef<HTMLDivElement>(null)
@@ -48,9 +46,10 @@ export function Review({ item, workspace, back, sessions, selectProject, connect
   const [draft, setDraft] = useState<Metadata>()
   const [rename, setRename] = useState(false)
   const [transcript, setTranscript] = useState(false)
-  const [confirm, setConfirm] = useState<'delete' | 'cancel' | 'share'>()
+  const [confirm, setConfirm] = useState<'delete' | 'cancel' | 'share' | 'cloud'>()
+  const [tool, setTool] = useState<'privacy' | 'preview' | 'history' | 'verify'>()
   const [sending, setSending] = useState<{ item: Recording; fields: Metadata }>()
-  const draftVersion = useRef(item.updatedAt)
+  const draftBase = useRef(item)
   const [busy, setBusy] = useState(false)
   const [copyingPrompt, setCopyingPrompt] = useState(false)
   const [copiedPrompt, setCopiedPrompt] = useState(false)
@@ -76,9 +75,12 @@ export function Review({ item, workspace, back, sessions, selectProject, connect
     setPosition(atMs)
   }
   useEffect(() => {
-    editing(dirty)
+    editing(dirty || tool === 'privacy' || tool === 'verify')
     return () => editing(false)
-  }, [dirty, editing])
+  }, [dirty, editing, tool])
+  useEffect(() => {
+    if (tool) video.current?.pause()
+  }, [tool])
   useEffect(() => {
     if (!rename) return
     titleInput.current?.select()
@@ -93,10 +95,10 @@ export function Review({ item, workspace, back, sessions, selectProject, connect
   }, [item.run?.log])
 
   function change(changes: Partial<Metadata>) {
-    if (!draft) draftVersion.current = item.updatedAt
+    if (!draft) draftBase.current = item
     setDraft({ ...fields, ...changes })
   }
-  const versionedItem = dirty ? { ...item, updatedAt: draftVersion.current } : item
+  const versionedItem = dirty ? { ...item, updatedAt: reviewVersion(draftBase.current, item) } : item
   function resetEditor() {
     setDraft(undefined)
     setRename(false)
@@ -110,16 +112,22 @@ export function Review({ item, workspace, back, sessions, selectProject, connect
       if (task === 'copy') return await makeCopy()
       if (task === 'agent' && repository) {
         await startRun(workspace.workspaceId, versionedItem, repository, fields)
-      } else if (task === 'cancel' || task === 'retry') {
-        await api(path + '/' + task, 'POST', undefined, undefined, workspace.workspaceId)
+      } else if (task === 'cancel' || task === 'retry' || task === 'cloud') {
+        await api(path + '/' + (task === 'cloud' ? 'retry' : task), 'POST',
+          task === 'cloud' ? { allowCloud: true } : undefined, undefined, workspace.workspaceId)
+      } else if (task === 'share' || task === 'reopen') {
+        await handoff(path, 'PATCH', { metadata: dirty ? fields : undefined, action: task,
+          expectedUpdatedAt: versionedItem.updatedAt }, workspace.workspaceId)
       } else {
-        await api(path, 'PATCH', { metadata: dirty ? fields : undefined, action: task === 'save' ? undefined : task }, undefined, workspace.workspaceId)
+        await api(path, 'PATCH', { metadata: dirty ? fields : undefined, action: task === 'save' ? undefined : task,
+          expectedUpdatedAt: versionedItem.updatedAt }, undefined, workspace.workspaceId)
       }
       await refresh()
       resetEditor()
       if (task === 'save') notify('Changes saved')
-      if (task === 'share') notify('Recording sent to the MCP queue')
+      if (task === 'share') notify('Recording queued for MCP')
       if (task === 'withdraw') notify('Returned to drafts')
+      if (task === 'unresolve') notify('Issue reopened. No new handoff started.')
     } catch (error) { setError(message(error)) }
     finally { setBusy(false); setConfirm(undefined) }
   }
@@ -135,7 +143,7 @@ export function Review({ item, workspace, back, sessions, selectProject, connect
       ].join('\n')
     }
     if (dirty && !disabled && editable) {
-      await api(path, 'PATCH', { metadata: fields }, undefined, workspace.workspaceId)
+      await api(path, 'PATCH', { metadata: fields, expectedUpdatedAt: versionedItem.updatedAt }, undefined, workspace.workspaceId)
       await refresh()
       resetEditor()
     }
@@ -179,6 +187,11 @@ export function Review({ item, workspace, back, sessions, selectProject, connect
   }
 
   const state = item.transcriptState
+  const cloud = workspace.transcriptionInfo.engine === 'openai'
+  const staleVerification = item.verification?.receiptId !== item.receipt?.id
+  const compared = item.verification && !staleVerification
+    ? ({ pending: 'Follow-up attached', verified: 'Fix verified', reopened: 'Issue reopened' })[item.verification.decision]
+    : undefined
   const selectedLine = item.transcript.findLastIndex(line => line.atMs <= position)
   return <main className="page detail">
     <div className="detail-top">
@@ -214,15 +227,33 @@ export function Review({ item, workspace, back, sessions, selectProject, connect
           </div>}
         </div> : <div className="player-placeholder">
           {item.status === 'failed' ? <><CircleAlert /><p>{item.error || 'Could not prepare this video.'}</p>
-            <button type="button" className="secondary" disabled={busy} onClick={() => void action('retry')}><RotateCcw size={15} />Try again</button>
-          </> : <><Spinner /><p>Preparing video…</p></>}
+            {item.pendingEdit ? <button type="button" className="secondary" disabled={busy} onClick={() => void action('retry')}>
+              <RotateCcw size={15} />Retry edit</button> :
+            item.originalAvailable === false ? <p>The original file is no longer available.</p> :
+              <div className="actions" style={{ justifyContent: 'center' }}>
+                <button type="button" className="secondary" disabled={busy} onClick={() => void action('retry')}><RotateCcw size={15} />Try again</button>
+                {item.originalAvailable && <a className="inline secondary" href={videoUrl(item, 'original')} download>
+                  <ArrowDownToLine size={15} />Download original</a>}
+              </div>}
+          </> : <><Spinner /><p>{item.pendingEdit ? 'Creating a private edited copy…' : 'Preparing video…'}</p></>}
         </div>}
+        {ready && !example && <div className="recording-tools">
+          {workspace.media && <button className="text-button" disabled={dirty || !editable || !!item.sendWhenReady}
+            onClick={() => setTool('privacy')}><Scissors size={15} />Trim and redact</button>}
+          <button className="text-button" disabled={dirty || busy} onClick={() => setTool('preview')}><Eye size={15} />Preview handoff</button>
+          <button className="text-button" disabled={dirty || !editable || !!item.sendWhenReady}
+            onClick={() => setTool('verify')}><Columns2 size={15} />{item.verification ? 'Compare follow-up' : 'Verify a fix'}</button>
+        </div>}
+        {item.verification && <div className="comparison-summary"><strong>{compared || 'Comparison from an earlier handoff'}</strong>
+          {item.verification.note && <p>{item.verification.note}</p>}</div>}
+        {item.reviewCopy && ready && !item.receipt && <p className="subtle copy-notice">Edited draft · Check the video, audio and report before sending. The original is unchanged.</p>}
 
         {example ? <div className="agent-box">
           <div className="agent-title"><CopyPlus size={17} /><h2>Try this workflow</h2></div>
-          <p>Save a private copy in this project to edit the notes, run Codex or send it to your MCP inbox.</p>
+          <p>{workspace.media ? 'Save a private copy in this project to edit the notes, run Codex or send it to your MCP inbox.'
+            : 'To save the example, restore FFmpeg and ffprobe in Settings.'}</p>
           <div className="agent-buttons">
-            <button type="button" disabled={busy} className="primary" onClick={() => void action('copy')}>
+            <button type="button" disabled={busy || !workspace.media} className="primary" onClick={() => void action('copy')}>
               {busy ? <Spinner /> : <CopyPlus size={15} />}Save example as draft</button>
             <button type="button" disabled={copyingPrompt} className="secondary" onClick={() => void copyForAgent()}>
               {copiedPrompt ? <Check size={15} /> : <ClipboardCopy size={15} />}{copiedPrompt ? 'Copied' : 'Copy for agent'}</button>
@@ -234,12 +265,13 @@ export function Review({ item, workspace, back, sessions, selectProject, connect
             <h2>{shared ? 'MCP inbox' : item.run ? 'Codex' : 'Private recording'}</h2>
             {item.run && <span className="agent-mode">{item.run.apply ? 'Local edits' : 'Review only'}</span>}
           </div>
+          {item.receipt && <ReceiptLine receipt={item.receipt} show={() => setTool('history')} />}
           {item.run?.message && <p className={item.run.state === 'failed' ? 'error-text' : ''}>{item.run.message}</p>}
           {item.run && !item.run.analysis && item.hasAudio && (state === 'failed' || state === 'unavailable') &&
             <p>No transcript is available. Codex may miss spoken feedback if it can’t read the audio directly. {!workspace.transcription &&
               <button type="button" className="text-button" onClick={openSettings}>Configure transcription in Settings</button>}</p>}
           {live && <p role="status">{item.run?.analysis?.state === 'running' ? 'Astra is reviewing the recording before Codex starts. You can leave this page.'
-            : item.run?.state === 'waiting' && state === 'pending' ? 'Transcribing your feedback locally. Codex will start automatically.'
+            : item.run?.state === 'waiting' && state === 'pending' ? (item.cloudSpeech ? 'Transcribing audio with OpenAI. Codex will start automatically.' : 'Transcribing your feedback locally. Codex will start automatically.')
             : item.run?.state === 'running' ? 'Codex is working in ' + item.project + '. You can leave this page.' : 'Codex will start when the video and worker are ready.'}</p>}
           {live && item.run?.log && <pre ref={logRef} className="agent-log">{item.run.log}</pre>}
           {item.run?.analysis?.state === 'ready' && <details className="agent-reply"><summary>Astra video review</summary><p>{item.run.analysis.text}</p></details>}
@@ -262,6 +294,8 @@ export function Review({ item, workspace, back, sessions, selectProject, connect
             {ready && !live && <>
               {!resolved && (item.sharedAt || item.run?.state === 'review') && <button type="button" className="primary" disabled={busy || disabled}
                 onClick={() => void action('resolve')}><CheckCircle2 size={15} />Mark resolved</button>}
+              {resolved && <button type="button" className="secondary" disabled={busy || disabled}
+                onClick={() => void action('unresolve')}><RotateCcw size={15} />Reopen issue</button>}
               {!shared && <>
                 {workspace.localAgent !== 'remote' && <button type="button" className={item.run?.state === 'review' && !resolved ? 'secondary' : 'primary'}
                   disabled={busy || disabled} onClick={() => {
@@ -304,9 +338,10 @@ export function Review({ item, workspace, back, sessions, selectProject, connect
           {!item.transcript.length && <p className="subtle">{state === 'pending' || !ready ? 'Preparing transcript…' :
             state === 'failed' ? 'Transcription failed.' :
             state === 'silent' ? 'No speech detected.' :
+            cloud ? 'Transcribing will send this recording’s audio to OpenAI after you confirm.' :
             <>Speech transcription is off. <button type="button" className="text-button" onClick={openSettings}>Configure in Settings</button></>}</p>}
           {['failed', 'unavailable'].includes(state) && item.hasAudio && workspace.transcription && !example && ready &&
-            <button type="button" className="secondary" disabled={busy} onClick={() => void action('retry')}>Transcribe recording</button>}
+            <button type="button" className="secondary" disabled={busy} onClick={() => cloud ? setConfirm('cloud') : void action('retry')}>Transcribe recording</button>}
         </div> : <>
           <div className="moments" ref={markersArea}>
             {fields.markers.map((mark, index) => <div className="moment" key={index}>
@@ -329,6 +364,21 @@ export function Review({ item, workspace, back, sessions, selectProject, connect
         </div>}
       </aside>
     </div>
+    {tool === 'history' && <AttemptHistory item={item} workspaceId={workspace.workspaceId} close={() => setTool(undefined)} />}
+    {tool === 'preview' && <EvidencePreview item={item} workspace={workspace} close={() => setTool(undefined)} />}
+    {tool === 'privacy' && <PrivacyEditor item={item} workspaceId={workspace.workspaceId} close={() => setTool(undefined)}
+      created={async id => {
+        await refresh()
+        setTool(undefined)
+        editing(false)
+        openRecording(id)
+      }} />}
+    {tool === 'verify' && <CompareFix item={item} workspace={workspace} upload={uploadFollowUp} transfers={transfers} close={() => setTool(undefined)}
+      saved={async text => { await refresh(); setTool(undefined); notify(text) }} />}
+    {confirm === 'cloud' && <Confirmation title="Transcribe with OpenAI?" action="Send audio" danger={false}
+      close={() => setConfirm(undefined)} confirm={() => action('cloud')}>
+      This sends the audio from this recording to OpenAI for transcription. API charges may apply. To remove private speech first, cancel and choose Trim and redact.
+    </Confirmation>}
     {confirm === 'delete' && <DeleteRecording item={item} close={() => setConfirm(undefined)} done={() => { editing(false); back(); void refresh() }} notify={notify} />}
     {confirm === 'cancel' && <Confirmation title="Stop Codex?" action="Stop run" close={() => setConfirm(undefined)} confirm={() => action('cancel')}>
       {item.run?.apply ? 'The run will stop. Any edits already made will stay in the working tree.' : 'The investigation will end and the recording will be kept.'}
@@ -341,7 +391,7 @@ export function Review({ item, workspace, back, sessions, selectProject, connect
       }} />}
     {confirm === 'share' && <Confirmation title="Send recording to MCP?" action="Send to MCP" danger={false} icon={<McpIcon />}
       close={() => setConfirm(undefined)} confirm={() => action('share')}>
-      Share the recording, transcript, notes and markers with MCP clients for {fields.project}. This removes the private Codex result from Repro. Local edits will stay in Git.
+      Share the recording, transcript, notes and markers with MCP clients for {fields.project}. This removes the private Codex result from the shared report. You keep it in handoff history. Local edits stay in Git.
     </Confirmation>}
   </main>
 }

@@ -1,4 +1,6 @@
-# Host one private Repro workspace
+# Self-host a private Repro workspace
+
+Repro runs locally by default. This optional setup runs a separate inbox on a server you operate. It does not sync with the library on your Mac. Saving a draft in the remote inbox uploads the original recording to that server. To keep the original on your machine, edit locally and upload only the exported copy.
 
 Use this setup when a tester or agent needs access away from your Mac. A hosted workspace has a single owner password. Anyone who knows it can read and delete recordings, issue keys and pair phones. Use separate instances for unrelated owners. For mobile testing on your local network, use [device pairing](device-api.md) and leave the dashboard on loopback.
 

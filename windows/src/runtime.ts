@@ -1,7 +1,7 @@
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { delimiter, join, resolve } from 'node:path'
+import { delimiter, isAbsolute, join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import type { Cookies } from 'electron'
 import type { ConnectInput, Repository, WorkspaceState } from './types.ts'
@@ -15,6 +15,7 @@ const ENV_ALLOWLIST = [
   'COMPUTERNAME', 'USERNAME', 'USERPROFILE', 'HOME', 'APPDATA', 'LOCALAPPDATA',
   'SystemRoot', 'WINDIR', 'ComSpec', 'PATHEXT', 'TEMP', 'TMP', 'TMPDIR',
   'ProgramFiles', 'ProgramFiles(x86)', 'CODEX_HOME',
+  'USER', 'LANG', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'XDG_STATE_HOME', 'XDG_RUNTIME_DIR',
   'REPRO_PASSWORD', 'REPRO_DATA_DIR', 'REPRO_CODEX_BIN', 'REPRO_OPENAI_API_KEY',
   'REPRO_WHISPER_BIN', 'REPRO_WHISPER_MODEL', 'REPRO_DEVICE_HOST', 'REPRO_DEVICE_PORT',
 ]
@@ -40,6 +41,10 @@ export class WorkspaceRuntime {
   }
 
   static searchPath(helpersDir: string, supportDir = appDataRoot(), currentPath = process.env.PATH ?? '', home = homedir()): string {
+    if (process.platform === 'linux') {
+      return [...new Set([helpersDir, join(home, '.local', 'bin'), ...currentPath.split(delimiter),
+        '/usr/local/bin', '/usr/bin', '/bin'].filter(isAbsolute))].join(delimiter)
+    }
     const localAppData = process.env.LOCALAPPDATA || join(home, 'AppData', 'Local')
     const appData = process.env.APPDATA || join(home, 'AppData', 'Roaming')
     const programFiles = process.env.ProgramFiles || 'C:\\Program Files'
@@ -147,6 +152,9 @@ export class WorkspaceRuntime {
       env,
       windowsHide: true,
       stdio: ['pipe', 'ignore', 'ignore'],
+    })
+    child.once('error', () => {
+      if (this.child === child) this.child = null
     })
     child.once('exit', () => {
       if (this.child === child) this.child = null

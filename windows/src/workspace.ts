@@ -15,6 +15,9 @@ export function isVideoDownload(origin: string, target: string, filename: string
   if (!url || url.origin !== origin || url.username || url.password) return false
   // A failed transfer can be recovered by downloading the original browser blob.
   if (url.protocol === 'blob:') return /\.(mp4|mov|webm)$/i.test(filename)
+  if (url.protocol === 'http:' && !url.search && /^\/api\/recordings\/[\da-f-]{36}\/original$/.test(url.pathname)) {
+    return /^original\.(mp4|mov|webm|bin)$/.test(filename)
+  }
   return url.protocol === 'http:' && /\.mp4$/i.test(filename) && url.search === '?download=1' &&
     (url.pathname === '/example.mp4' || /^\/api\/recordings\/[\da-f-]{36}\/video$/.test(url.pathname))
 }

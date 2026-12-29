@@ -20,6 +20,14 @@ type Setup = {
 
 export const test = base.extend<{ setup: Setup }>({
   setup: async ({ page }, use) => {
+    // WebKit may recreate its native MediaDevices wrapper between calls.
+    // Keep synthetic methods on a stable object and deny all unstubbed inputs.
+    await page.context().addInitScript(() => {
+      const deny = async () => { throw new DOMException('No synthetic input', 'NotAllowedError') }
+      Object.defineProperty(navigator, 'mediaDevices', {
+        value: { enumerateDevices: async () => [], getDisplayMedia: deny, getUserMedia: deny },
+      })
+    })
     const root = await realpath(await mkdtemp(join(tmpdir(), 'repro-e2e-')))
     const dataDir = join(root, 'data')
     const executable = join(root, 'codex-test')

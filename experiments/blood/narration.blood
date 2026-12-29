@@ -1,0 +1,24 @@
+namespace narration
+
+// FFmpeg produces signed, little-endian 16-bit samples. The caller strips the
+// fixed WAV header and supplies a count of complete samples, never a byte count.
+@export("has_sound")
+pub fn has_sound(samples: [i16]) -> bool {
+    for sample in samples {
+        // Avoid negating -32768, which would overflow an i16.
+        if sample <= -4 || sample >= 4 { return true }
+    }
+    return false
+}
+
+test "silence and low-level microphone noise" {
+    assert !has_sound([])
+    assert !has_sound([0, 1, -1, 2, -2, 3, -3])
+}
+
+test "the threshold is inclusive on both sides" {
+    assert has_sound([0, 0, 4])
+    assert has_sound([0, -4, 0])
+    assert has_sound([-32768])
+    assert has_sound([32767])
+}

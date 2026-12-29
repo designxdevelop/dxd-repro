@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { agentActive, type Workspace } from '../shared/types.ts'
+import { agentActive, type Recording, type Workspace } from '../shared/types.ts'
 
 export class ApiError extends Error {
   constructor(public status: number, message: string) { super(message) }
@@ -31,6 +31,32 @@ export async function api<T>(
 export function message(error: unknown) {
   if (error instanceof ApiError) return error.message
   return 'Could not reach Repro. Check your connection and try again.'
+}
+
+// Local transcription can finish while the owner is editing. Accept that
+// single background transition, while keeping all other stale-write guards.
+export function reviewVersion(opened: Recording, current: Recording): string {
+  if (opened.updatedAt === current.updatedAt || opened.transcriptState !== 'pending' ||
+    current.transcriptState === 'pending') return opened.updatedAt
+  const withoutSpeech = ({ updatedAt, transcript, transcriptState, cloudSpeech, ...rest }: Recording) => rest
+  return JSON.stringify(withoutSpeech(opened)) === JSON.stringify(withoutSpeech(current))
+    ? current.updatedAt : opened.updatedAt
+}
+
+// Only repeat an ambiguous response with the same request ID and payload.
+// The workspace stores that ID in the transaction that creates the attempt.
+export async function handoff<T>(path: string, method: 'POST' | 'PATCH', body: object, workspaceId: string) {
+  const request = { ...body, requestId: crypto.randomUUID() }
+  const send = () => api<T>(path, method, request, undefined, workspaceId)
+  try { return await send() }
+  catch (error) {
+    if (error instanceof ApiError && error.status >= 400 && error.status < 500) throw error
+    try { return await send() }
+    catch (retry) {
+      if (retry instanceof ApiError && retry.status >= 400 && retry.status < 500) throw retry
+      throw new ApiError(0, 'Could not confirm delivery. Refresh and check handoff history before sending again.')
+    }
+  }
 }
 
 export function useWorkspace() {

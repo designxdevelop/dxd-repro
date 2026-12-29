@@ -141,8 +141,8 @@ test('a workspace swap resets the live Codex preference even with the same repos
 test('legacy browser copies without a workspace are download-only, never assigned to the current server', async ({ page, setup }) => {
   const attempts: string[] = []
   await page.route(uploads, route => { attempts.push(route.request().method()); return route.abort() })
-  await page.goto(setup.origin)
-  await expect(onStop(page)).toHaveText('Save draft')
+  // Seed an actual v1 database before the current app is loaded.
+  await page.goto(setup.origin + '/example.jpg')
   await page.evaluate(() => new Promise<void>((resolve, reject) => {
     localStorage.setItem('repro:delivery:General', JSON.stringify('mcp'))
     const open = indexedDB.open('repro-uploads', 1)
@@ -159,7 +159,7 @@ test('legacy browser copies without a workspace are download-only, never assigne
       write.onabort = () => reject(write.error)
     }
   }))
-  await page.reload()
+  await page.goto(setup.origin)
   await expect(onStop(page)).toHaveText('Save draft')
   await expect(page.getByText(/Original workspace unknown/)).toBeVisible()
   await button(page, 'Check status').click()

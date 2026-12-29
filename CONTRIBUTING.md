@@ -11,7 +11,9 @@ npm ci
 npm run verify
 ```
 
-This builds the TypeScript and Vite projects, runs the Node test suite and drives Playwright's Chromium through Bloodwright. Install the browser once with `npx playwright install chromium`; set `REPRO_TEST_CHROMIUM=chrome` to use an installed Chrome instead. For a focused check use `npm test` or `npm run test:e2e` after a build.
+This builds the TypeScript and Vite projects, runs the Node test suite and drives Playwright's Chromium through Bloodwright. Install the browser once with `npx playwright install chromium`. Set `REPRO_TEST_CHROMIUM=chrome` to use an installed Chrome. For a focused check use `npm test` or `npm run test:e2e` after a build.
+
+For a second browser engine, run `npx playwright install webkit` once and `npm run test:webkit` after building. This subset covers setup, interrupted uploads and capture, private editing, preview, retry history and fix verification. Browser capture tests use generated streams in disposable workspaces.
 
 The tests use temporary workspaces and synthetic recordings. CLI tests that require a local `codex` installation skip when it is missing. They use disposable profiles, a local simulated model endpoint or stand-ins. Do not point tests at someone's normal Codex profile, repository, media folder or paid service.
 
@@ -21,6 +23,7 @@ The tests use temporary workspaces and synthetic recordings. CLI tests that requ
 | --- | --- |
 | [Mac](docs/mac.md) | `npm run mac:test`, then `npm run mac:build` and `npm run mac:smoke`. The smoke test starts the bundled workspace and delivers a clip to a stand-in agent in a temporary checkout. |
 | Mac plugin and speech | With the Codex CLI, Whisper CLI and `npm run setup:whisper` installed, run `npm run mac:integration` after packaging. This checks a real transcription, isolated plugin registration, private drafts, media retrieval and revocation. |
+| [Linux](docs/linux.md) | Install the shared desktop dependencies with `npm --prefix windows ci --ignore-scripts`, then run `npm --prefix windows run check`, `npm --prefix windows test`, `node --test linux/*.test.mjs`, `npm run linux:build` and `npm run linux:smoke`. |
 | [iPhone](ios/README.md) | `swift test --package-path ios` and `node ios/Tests/Integration/transport.mjs`. Build the Repro scheme in Xcode. A signed phone is needed for cross-app capture. |
 | [Android](android/README.md) | `cd android`, then `./gradlew :app:assembleDebug :app:testDebugUnitTest :app:lintDebug` with the documented JDK and SDK. |
 
@@ -31,6 +34,10 @@ The tests use temporary workspaces and synthetic recordings. CLI tests that requ
 3. For [USB](docs/usb.md), test with the relevant hardware. Check one short narrated take, then an interruption. Confirm that no partial recording goes to an agent. For a simulator select only its window in the system picker.
 4. For paired apps, test a revoked grant and a change of destination. Check that the original recording remains recoverable and a new permission is required.
 5. Check keyboard operation, small windows, light and dark system settings as applicable, and reduced motion. Screenshots should contain only test data.
+
+## Optional language experiment
+
+[The Blood prototype](experiments/blood/README.md) compares a standalone WebAssembly scan with the production TypeScript microphone check. It does not participate in the app or release build.
 
 ## Source layout
 

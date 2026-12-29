@@ -37,10 +37,14 @@ final class Recorder {
     var notes = ""
     var markerText = ""
     private(set) var pending: [Take] = []
+    private(set) var interrupted: [Outbox.Interrupted] = []
     private(set) var phase: Phase = .idle
     private(set) var elapsed = 0
     private(set) var progress = 0.0
     private(set) var current: Take?
+    // Only the first review is guaranteed to precede every upload attempt.
+    // A reopened take may already have reached the server despite a lost reply.
+    private var freshReviewID: String?
     private(set) var signIn = false
     private(set) var loading = false {
         didSet {
@@ -75,7 +79,12 @@ final class Recorder {
         self.preferredSource = Source(rawValue: defaults.string(forKey: "source") ?? "") ?? .display
         self.microphone = defaults.object(forKey: "microphone") as? Bool ?? true
         self.computerAudio = defaults.bool(forKey: "systemAudio")
-        self.pending = outbox.pending()
+        refreshOutbox()
+    }
+
+    func refreshOutbox() {
+        guard !working else { return }
+        (pending, interrupted) = outbox.contents()
     }
 
     var binding: Repository? { workspace?.repositories.first { $0.project == project } }
@@ -104,16 +113,43 @@ final class Recorder {
         if offline { return "Save on Mac" }
         return delivery.label
     }
+    var canSaveDraft: Bool {
+        guard phase == .countdown || phase == .reviewing,
+              let current, current.id == freshReviewID, current.delivery != .draft,
+              let workspace, workspace.media else { return false }
+        return current.workspaceID == workspace.workspaceId
+    }
+    var cloudNotice: String? {
+        let target = current?.delivery ?? delivery
+        guard let workspace, workspace.media, target != .draft else { return nil }
+        if let current, current.workspaceID != workspace.workspaceId { return nil }
+        let repositoryID = current?.repositoryId ?? binding?.id
+        let astra = target == .codex && workspace.repositories.contains { $0.id == repositoryID && $0.astra == true }
+        let speech = workspace.transcriptionInfo?.engine == "openai"
+        let message: String
+        switch (astra, speech) {
+        case (true, true): message = "Astra sends frames and audio to OpenAI, which also transcribes the audio."
+        case (true, false): message = "Astra sends frames and audio to OpenAI."
+        case (false, true): message = "Direct delivery sends audio to OpenAI for transcription."
+        case (false, false): return nil
+        }
+        return message + " API charges may apply."
+    }
+    var reviewNotice: String? {
+        guard canSaveDraft else { return cloudNotice }
+        return "Save a draft to trim or redact in Repro." + (cloudNotice.map { " " + $0 } ?? "")
+    }
     var destinationNotice: String {
         guard !offline else { return "The recording stays on this Mac." }
+        let cloud = cloudNotice.map { " " + $0 } ?? ""
         switch delivery {
         case .draft: return "Save a private draft in \(project)."
-        case .mcp: return "Agents connected to \(project) can read this clip."
+        case .mcp: return "Agents connected to \(project) can read this clip." + cloud
         case .codex:
             guard let repo = binding else { return "Choose a repository for \(project)." }
             let action = repo.apply ? "can edit local files" : "will review without editing"
             let location = repo.folderName == project ? project : "\(project) (\(repo.folderName))"
-            return "Codex \(action) in \(location)." + (repo.astra == true ? " Astra sends frames and audio to OpenAI." : "")
+            return "Codex \(action) in \(location)." + cloud
         }
     }
     var status: String {
@@ -124,7 +160,7 @@ final class Recorder {
         case .selecting: return source.isUSB ? "Connecting device" : "Choose what to record"
         case .recording: return "Recording"
         case .finishing: return discarded ? "Discarding" : "Finishing recording"
-        case .countdown: return "Sending in \(remaining)s"
+        case .countdown: return current?.delivery == .draft ? "Saving in \(remaining)s" : "Sending in \(remaining)s"
         case .reviewing: return "Review recording"
         case .sending: return "Saving · \(Int(progress * 100))%"
         }
@@ -459,13 +495,14 @@ final class Recorder {
             }
             take.isFinal = true
             try outbox.persist(take)
-            pending = outbox.pending()
+            refreshOutbox()
             notes = ""
             guard !offline else {
                 notice = "Saved on this Mac. Open the folder to view your video."
                 openPanel()
                 return
             }
+            freshReviewID = afterRecording == .immediate ? nil : take.id
             switch afterRecording {
             case .immediate: send(take)
             case .review: review(take)
@@ -485,9 +522,11 @@ final class Recorder {
                 }
             }
         } catch {
-            let files = (try? FileManager.default.contentsOfDirectory(atPath: outbox.folder(take).path)) ?? []
-            if files.allSatisfy({ $0 == "info.json" }) { try? outbox.discard(take) }
-            else { notice = "Check the local folder for a partial recording." }
+            if let files = try? FileManager.default.contentsOfDirectory(atPath: outbox.folder(take).path),
+               files.allSatisfy({ $0 == "info.json" }) {
+                try? outbox.discard(take)
+            }
+            refreshOutbox()
             if !(error is CancellationError) { show(error) }
             openPanel()
         }
@@ -518,6 +557,7 @@ final class Recorder {
     private func finishReview() {
         timer?.cancel()
         timer = nil
+        freshReviewID = nil
         current = nil
         phase = .idle
         statusChanged()
@@ -529,14 +569,35 @@ final class Recorder {
         notice = "Saved on this Mac."
     }
 
-    func sendCurrent() {
-        guard phase == .countdown || phase == .reviewing, let take = current else { return }
+    func saveCurrentAsDraft() {
+        guard canSaveDraft, var take = current, let index = pending.firstIndex(where: { $0.id == take.id }) else { return }
+        timer?.cancel()
+        take.share = false
+        take.repositoryId = nil
+        // Persist the private destination before sending any bytes. A retry
+        // after a disconnect must never fall back to the original agent.
+        do {
+            try outbox.persist(take)
+            pending[index] = take
+        } catch {
+            if phase == .countdown { review(take) }
+            self.error = "Couldn’t save the draft on this Mac. Nothing was sent. Check storage and try again."
+            return
+        }
         finishReview()
         send(take)
     }
 
-    func send(_ take: Take) {
-        guard !working, let workspace, workspace.media else { return }
+    func sendCurrent() {
+        guard error == nil, phase == .countdown || phase == .reviewing, let take = current else { return }
+        finishReview()
+        send(take)
+    }
+
+    func send(_ selection: Take) {
+        guard selection.isFinal, !working, let workspace, workspace.media,
+              let take = pending.first(where: { $0.id == selection.id }),
+              take.share == selection.share, take.repositoryId == selection.repositoryId else { return }
         guard take.workspaceID == workspace.workspaceId else {
             error = "This recording belongs to a different workspace. Open its folder to import it manually."
             return
@@ -553,13 +614,13 @@ final class Recorder {
                 }
                 do { try outbox.discard(take) }
                 catch { notice = "Recording saved. A copy is still in the local folder." }
-                pending = outbox.pending()
                 phase = .idle
+                refreshOutbox()
                 await refresh()
             } catch {
                 phase = .idle
                 show(error)
-                pending = outbox.pending()
+                refreshOutbox()
             }
             statusChanged()
             openPanel()

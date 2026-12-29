@@ -1,16 +1,16 @@
 import { useState } from 'react'
 import { GitBranch, SquareTerminal } from 'lucide-react'
 import { agentActive, type Metadata, type Recording, type Repository, type Workspace } from '../shared/types.ts'
-import { api, message } from './api.ts'
+import { handoff, message } from './api.ts'
 import { RepositorySelect } from './Workspaces.tsx'
 import { Modal, Spinner } from './ui.tsx'
 
 export function startRun(workspaceId: string, item: Recording, target: Repository, fields: Metadata) {
   const { title, markers, notes } = fields
-  return api<Recording>('recordings/' + item.id + '/agent', 'POST', {
+  return handoff<Recording>('recordings/' + item.id + '/agent', 'POST', {
     repositoryId: target.id,
     edits: { metadata: { title, markers, notes, project: target.project }, expectedUpdatedAt: item.updatedAt },
-  }, undefined, workspaceId)
+  }, workspaceId)
 }
 
 // Hold the recording and the explicit choice still while the library refreshes.
@@ -60,7 +60,7 @@ export function SendToRepository({ workspace, item, fields, close, sent }: {
           {selected.astra && ' Astra will review requested frames and audio first using separately billed API access.'}
           {selected.model && ' Model · ' + selected.model}
         </p>
-        {item.run && <p>This replaces the previous run in Repro. Any local changes remain in Git.</p>}
+        {item.run && <p>Previous results stay in handoff history. Local changes remain in Git.</p>}
       </div>}
       {(warning || error) && <p role="alert" className="error-text">{warning || error}</p>}
       <div className="actions">

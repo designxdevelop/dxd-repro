@@ -1,0 +1,73 @@
+dialog.privacy-editor { width: min(1000px, calc(100% - 28px)); }
+.cut-grid { display: grid; grid-template-columns: minmax(0, 1fr) 264px; gap: 24px; }
+.cut-preview, .cut-list, .cut-times label, .cut-footer label { min-width: 0; }
+.cut-matte {
+  display: flex; align-items: center; justify-content: center; background: #09090a; border-radius: 10px;
+  min-height: 140px; overflow: hidden;
+}
+.cut-picture { position: relative; }
+.cut-picture video { width: 100%; height: 100%; display: block; object-fit: fill; }
+.cut-picture .cut-draw { position: absolute; inset: 0; width: 100%; height: 100%; cursor: crosshair; touch-action: none; }
+.cut-picture .cut-draw:not(:disabled):active { transform: none; }
+.cut-picture .cut-draw:focus-visible { outline-offset: -2px; }
+.cut-black { position: absolute; background: #000; pointer-events: none; }
+.cut-black.drawing { outline: 1px solid var(--accent); }
+.cut-controls, .cut-tools, .cut-list h3 { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.cut-controls { margin: 7px 0; gap: 5px; }
+.cut-controls > span { font: 12px var(--mono); }
+.cut-controls > span span, .cut-list h3 span { color: var(--muted); }
+.cut-controls .text-button { margin-left: auto; font-size: 12px; }
+.cut-controls > svg { color: var(--bright); }
+.cut-timeline {
+  height: 30px; position: relative; border-radius: 5px; overflow: hidden; isolation: isolate;
+  background: #101011;
+}
+.cut-timeline > span { position: absolute; inset-block: 0; pointer-events: none; }
+.cut-timeline .cut-keep { background: #363537; border-inline: 2px solid var(--secondary); }
+.cut-timeline .cut-mask-band { background: var(--accent); top: 4px; height: 4px; }
+.cut-timeline .cut-mute-band { background: #e9bf82; bottom: 4px; height: 4px; top: auto; }
+.privacy-editor .cut-timeline input[type=range]:not([hidden]) {
+  position: absolute; inset: 0; width: 100%; height: 100%; min-height: 0; padding: 0; margin: 0; border: none;
+  background: transparent; cursor: ew-resize; appearance: none;
+}
+.cut-timeline input::-webkit-slider-thumb {
+  appearance: none; background: white; height: 30px; width: 4px; border-radius: 1px; box-shadow: 0 0 4px #0007;
+}
+.cut-timeline input::-moz-range-thumb { border: none; height: 30px; background: white; width: 4px; }
+.cut-timeline:focus-within { outline: 2px solid var(--bright); outline-offset: 3px; }
+.cut-tools { margin: 15px 0 10px; }
+.cut-tools .secondary, .cut-tools .primary { min-height: 34px; }
+.cut-list { max-height: calc(46vh + 165px); overflow: auto; overscroll-behavior: contain; scrollbar-width: thin; padding-inline: 3px 6px; }
+.cut-list > section + section { border-top: 1px solid var(--edge); padding-top: 12px; margin-top: 16px; }
+.cut-list h3 { justify-content: space-between; margin-bottom: 8px; }
+.cut-list h3 button:first-child { padding: 0; }
+.cut-list h3 button:first-child svg { color: var(--bright); }
+.cut-list h3 span { font: 12px var(--mono); }
+.cut-list h3 .icon-button { height: 26px; width: 26px; }
+.cut-list details { margin-top: 10px; }
+.cut-list summary { color: var(--secondary); font-size: 12px; }
+.cut-list details[open] summary { margin-bottom: 8px; }
+.cut-times { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.cut-times > div { min-width: 0; }
+.cut-times label { font-size: 12px; color: var(--muted); gap: 5px; margin-bottom: 4px; }
+.cut-times .text-button { color: var(--secondary); font-size: 11.5px; justify-self: start; align-self: start; padding: 3px 0; }
+.cut-times input[type=number]:not([hidden]) { min-width: 0; font: 13px var(--mono); color: var(--text); padding-inline: 9px; }
+.cut-footer {
+  display: grid; grid-template-columns: minmax(220px, 1fr) minmax(240px, 1.6fr) auto; gap: 14px 20px; align-items: end;
+  margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--edge);
+}
+.cut-footer > .subtle { align-self: center; }
+.cut-footer > .error-text { grid-column: 1 / -1; grid-row: 1; }
+.cut-footer .actions > span { color: var(--secondary); }
+@media (max-width: 920px) {
+  .cut-footer { grid-template-columns: minmax(0, 1fr) 1.4fr; }
+  .cut-footer .actions { grid-column: 1/-1; }
+}
+@media (max-width: 735px) {
+  .cut-grid, .cut-footer { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .cut-list { max-height: none; padding-inline: 0; }
+  .cut-controls > span { font-size: 11px; }
+  .cut-tools { gap: 8px; }
+  .cut-tools .secondary, .cut-tools .primary { padding-inline: 10px; }
+  .cut-controls .text-button { font-size: 11.5px; }
+}

@@ -28,6 +28,13 @@ Record your screen with optional narration. Save a private draft, share it with 
 
 On macOS, Repro shares the Mac app’s workspace at \`~/Library/Application Support/Repro/Workspace\`. If the Mac app already started Repro, open its workspace instead of starting a second server. On Linux the default is \`.repro\` in this folder. Back up your data before removing or upgrading the folder.
 
+## Try a private recording
+
+1. Open **Settings → Setup check** to test the sample without starting an agent.
+2. Choose **Save draft**, record a short clip, then use **Trim and redact**. This creates a separate copy. The original remains in the workspace.
+3. Open **Preview handoff** on the edited copy. Check the picture, audio, annotations and destination before sending it.
+4. Open the **Attempt** row to review the handoff. Choose **Verify a fix** to compare another private draft.
+
 ## Optional setup
 
 - For a separate private storage location, copy \`.env.example\` to \`.env\`, set \`REPRO_DATA_DIR\` to an absolute directory outside this bundle and run \`node --env-file=.env server/index.mjs\`. Keep settings and recordings private. Leave the server on loopback.

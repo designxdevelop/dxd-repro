@@ -14,13 +14,13 @@ import { Review } from './Review.tsx'
 import { Settings } from './Settings.tsx'
 import { AddProject, Connections, ConnectRepo, Help, SignIn, type Changed } from './Setup.tsx'
 import { Confirmation, IconButton, McpIcon, Modal, Spinner } from './ui.tsx'
-import { recoverUploads, Upload as UploadJob, type Delivery, type Transfer } from './uploads.ts'
+import { Upload as UploadJob, type Delivery, type Transfer } from './uploads.ts'
+import { recoverUploads, type Restored } from './recordingCache.ts'
 import './styles.css'
 import './workspaces.css'
 
 type Mode = 'draft' | 'mcp' | 'codex'
 type Dialog = SetupPage | 'queue' | 'destination'
-type Restored = Awaited<ReturnType<typeof recoverUploads>>[number]
 
 function route(pathname = location.pathname) {
   return pathname.match(/^\/recordings\/([^/]+)\/?$/)?.[1] ?? ''
@@ -35,7 +35,18 @@ function initialDialog(pathname = location.pathname): Dialog | undefined {
 }
 const path = (id: string) => id ? '/recordings/' + id : '/'
 
-function ImportClip({ file, delivery, close, submit }: {
+function deliveryNotice(workspace: Workspace, target: Delivery) {
+  if (workspace.localAgent === 'remote') return 'Saving uploads the original to this hosted workspace. Edits happen on the server.'
+  const astra = target.repositoryId && workspace.repositories.some(repo => repo.id === target.repositoryId && repo.astra)
+  const speech = (target.share || target.repositoryId) && workspace.transcriptionInfo.engine === 'openai'
+  if (!astra && !speech) return ''
+  return 'Direct delivery sends ' + (astra ? 'requested frames and audio to OpenAI for Astra' : '') +
+    (astra && speech ? ' and ' : '') + (speech ? 'audio to OpenAI for transcription' : '') +
+    '. API charges may apply. Choose Save draft to review first.'
+}
+
+function ImportClip({ file, delivery, notice, close, submit }: {
+  notice: string
   file: File; delivery: Delivery; close: () => void; submit: (name: string, notes: string, target: Delivery) => void
 }) {
   const [name, setName] = useState(file.name.replace(/\.[a-z0-9]{1,8}$/i, '').trim().slice(0, 160) || titleFor())
@@ -56,6 +67,7 @@ function ImportClip({ file, delivery, close, submit }: {
       <label>Recording title<input required maxLength={160} autoComplete="off" value={name} onChange={event => setName(event.target.value)} /></label>
       <label>Notes<textarea rows={2} maxLength={8000} value={notes} placeholder="What should the agent look for?" onChange={event => setNotes(event.target.value)} /></label>
       <p className="hint"><Folder size={15} />{delivery.project} · {(file.size / 1024 ** 2).toFixed(1)} MiB</p>
+      {notice && <p className="subtle">{notice}</p>}
       <div className="actions">
         <button className={direct || delivery.share ? 'secondary' : 'primary'} disabled={!name.trim()}>Save draft</button>
         {(direct || delivery.share) && <button type="button" className="primary" disabled={!name.trim()} onClick={() => submit(name, notes, delivery)}>
@@ -181,17 +193,20 @@ function WorkspaceView({ workspace, refresh, error, onActive }: {
     const job = new UploadJob(
       startedIn,
       transfer => setTransfers(previous => [transfer, ...previous.filter(row => row.id !== transfer.id)]),
-      async (finished, saved, alreadySaved) => {
+      async (finished, result, cached) => {
         jobs.current.delete(finished)
         setTransfers(previous => previous.filter(row => row.id !== finished))
-        if (saved) {
+        if (cached) notify(result === 'discarded'
+          ? 'Could not remove the browser copy. Reload to try discarding it again.'
+          : 'Recording saved. Repro could not remove the browser copy. Reload to retry cleanup.')
+        if (result !== 'discarded') {
           const latest = await refresh()
           if (!latest || latest.workspaceId !== job.workspaceId) return
           if (latest.recordings.find(row => row.id === finished)?.project === visibleProject.current &&
             !busy.current && !unsaved.current && (!route() || route() === 'example') && lastJob.current === finished &&
             !document.querySelector('dialog[open]')) navigate(finished, route() === 'example')
-          else if (!alreadySaved) notify('Recording saved in ' + (latest.recordings.find(row => row.id === finished)?.project ?? 'your library'))
-          if (alreadySaved) notify('Already saved. Check the recording for its current handoff status.')
+          else if (!cached && result === 'saved') notify('Recording saved in ' + (latest.recordings.find(row => row.id === finished)?.project ?? 'your library'))
+          if (!cached && result === 'alreadySaved') notify('Already saved. Check the recording for its current handoff status.')
         }
       }, restored,
     )
@@ -203,11 +218,16 @@ function WorkspaceView({ workspace, refresh, error, onActive }: {
   }, [refresh, navigate, notify, workspaceId])
   useEffect(() => {
     let active = true
-    void recoverUploads().then(items => {
-      for (const item of items) if (active && !jobs.current.has(item.id)) createUpload(item)
-    })
+    void recoverUploads(restored => {
+      if (!active || jobs.current.has(restored.item.id)) return false
+      createUpload(restored)
+      return true
+    }).catch(() => { if (active) notify('Could not open browser storage. Unsaved recordings may be unavailable.') })
     return () => { active = false; clearTimeout(notification.current) }
   }, [createUpload])
+  useEffect(() => () => {
+    for (const job of jobs.current.values()) job.release()
+  }, [])
 
   const setDestination = (name: string, value: string) => save({ project: name, delivery: { [name]: value } })
   const change: Changed = async (name, mode, drafts) => {
@@ -262,13 +282,20 @@ function WorkspaceView({ workspace, refresh, error, onActive }: {
       <button type="button" onClick={() => void refresh()}>Retry</button></div>}
     {!!transfers.length && <div className="transfers">{transfers.map(transfer => {
       const job = jobs.current.get(transfer.id)
-      return job && <UploadProgress key={transfer.id} transfer={transfer} job={job} />
+      return job && <UploadProgress key={transfer.id} transfer={transfer} job={job} media={workspace.media} />
     })}</div>}
     {id ? item ?
       <Review item={item} key={item.id} workspace={workspace} back={() => {
         if (browse.all || currentProject === project) navigate('')
         else switchProject(currentProject)
       }} sessions={browse.sessions} notify={notify} refresh={refresh} editing={editing}
+        openRecording={navigate} transfers={transfers} uploadFollowUp={video => {
+          const job = createUpload()
+          job.append(video)
+          job.finish({ project: item.project, title: 'Follow-up · ' + new Date().toLocaleString(),
+            notes: '', markers: [], share: false, source: 'upload' })
+          return job.id
+        }}
         selectProject={change} connect={target => { setConnectProject(target); setDialog('repo') }} connections={() => setDialog('connections')}
         openSettings={() => setDialog('settings')}
         makeCopy={async () => {
@@ -286,7 +313,10 @@ function WorkspaceView({ workspace, refresh, error, onActive }: {
           {desktop && <DesktopRecorder delivery={delivery} repository={repository} setDelivery={chooseDelivery}
             connect={() => setDialog('repo')} upload={() => fileRef.current?.click()} media={workspace.media}
             syncing={syncing || !!retry || !!error} />}
+          {desktop && workspace.media && deliveryNotice(workspace, delivery) &&
+            <p className="subtle">{deliveryNotice(workspace, delivery)}</p>}
           {recorderOpen && <Recorder delivery={delivery} repository={repository} setDelivery={chooseDelivery}
+            notice={deliveryNotice(workspace, delivery)}
             createUpload={createUpload} media={workspace.media} notify={notify} onActive={markActive}
             onHide={() => setRecorderOpen(false)} filePicker={() => fileRef.current?.click()} />}
           <input type="file" ref={fileRef} hidden accept=".webm,.mov,.mp4,.m4v,video/webm,video/mp4,video/quicktime"
@@ -308,7 +338,8 @@ function WorkspaceView({ workspace, refresh, error, onActive }: {
         navigate(sending.id)
         await change(name)
       }} />}
-    {file && <ImportClip file={file.video} delivery={file.delivery} close={() => setFile(undefined)} submit={(title, notes, target) => {
+    {file && <ImportClip file={file.video} delivery={file.delivery} notice={deliveryNotice(workspace, file.delivery)}
+      close={() => setFile(undefined)} submit={(title, notes, target) => {
       const job = createUpload(undefined, file.workspaceId)
       job.append(file.video)
       job.finish({ ...target, title, notes, markers: [], source: 'upload' })
@@ -326,7 +357,7 @@ function WorkspaceView({ workspace, refresh, error, onActive }: {
         if (name) switchProject(name)
       }} />}
     {dialog === 'connections' && <Connections {...setupProps} />}
-    {dialog === 'settings' && <Settings workspace={workspace} close={close} changed={change}
+    {dialog === 'settings' && <Settings workspace={workspace} project={currentProject} close={close} changed={change}
       openDevices={() => setDialog('devices')} notify={notify} />}
     {dialog === 'devices' && <Devices {...setupProps} />}
     {dialog === 'help' && <Help {...setupProps} openSettings={() => setDialog('settings')} />}

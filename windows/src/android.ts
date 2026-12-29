@@ -54,15 +54,13 @@ export async function detectSingleAndroidDevice(adb: string): Promise<string> {
 export class AndroidSession {
   private child: ChildProcess | null = null
   private exited: Promise<number | null> = Promise.resolve(null)
-  private readonly rawPath: string
   private readonly finalPath: string
   private readonly ffmpegExe: string | undefined
 
   constructor(finalPath: string, resourcesDir: string) {
     this.finalPath = finalPath
-    this.rawPath = finalPath.replace(/\.mp4$/i, '.usb.mp4')
     const bundledFfmpeg = join(resourcesDir, 'helpers', process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg')
-    this.ffmpegExe = existsSync(bundledFfmpeg) ? bundledFfmpeg : undefined
+    this.ffmpegExe = existsSync(bundledFfmpeg) ? bundledFfmpeg : process.platform === 'linux' ? 'ffmpeg' : undefined
   }
 
   async start(supportDir = appDataRoot()): Promise<void> {
@@ -79,7 +77,8 @@ export class AndroidSession {
       '--no-control',
       '--no-clipboard-autosync',
       '--window-title', 'Repro · Android USB',
-      '--record=' + this.rawPath,
+      // Stream into the recovery manifest's video path before any muxing.
+      '--record=' + this.finalPath,
     ], {
       cwd: tools.dir,
       env,
@@ -102,16 +101,22 @@ export class AndroidSession {
       new Promise<{ done: false }>(done => setTimeout(() => done({ done: false }), 1100)),
     ])
     if (early.done) {
-      rmSync(this.rawPath, { force: true })
       const hint = stderr.split(/\r?\n/).find(line => /error|denied|unauthorized|offline/i.test(line))
       throw new Error(hint ? `Android USB error: ${hint.slice(0, 180)}` : 'Could not start Android USB capture.')
     }
   }
 
+  onDisconnect(stop: () => void) {
+    // stop() clears child before closing scrcpy. Only an unsolicited exit
+    // should also stop recording the desktop microphone.
+    void this.exited.then(() => { if (this.child) stop() })
+  }
+
   async stop(micAudioPath?: string, discard = false): Promise<void> {
     const child = this.child
     this.child = null
-    if (child?.pid && child.exitCode === null) {
+    let interrupted = !child?.pid || child.exitCode !== null || child.signalCode !== null
+    if (child?.pid && !interrupted) {
       if (process.platform === 'win32') {
         // Sending WM_CLOSE (taskkill without /F) closes scrcpy's SDL window gracefully so MP4 moov headers flush.
         exec(join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe'), ['/pid', String(child.pid)], { windowsHide: true, timeout: 4000 }).catch(() => {})
@@ -123,6 +128,7 @@ export class AndroidSession {
         new Promise<false>(done => setTimeout(() => done(false), 8000)),
       ])
       if (!finished && child.pid) {
+        interrupted = true
         if (process.platform === 'win32') {
           await exec(join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe'), ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true }).catch(() => {})
         } else {
@@ -132,28 +138,28 @@ export class AndroidSession {
       }
     }
 
-    if (discard || !existsSync(this.rawPath) || !statSync(this.rawPath).size) {
-      rmSync(this.rawPath, { force: true })
-      if (micAudioPath) rmSync(micAudioPath, { force: true })
-      if (discard) return
-      throw new Error('Android USB recording stopped before any video was saved.')
-    }
+    if (discard) return
+    // A disconnected phone can still leave a usable MP4. Keep its narration
+    // when possible, but never turn the interrupted take into a normal send.
+    if (micAudioPath) await this.addMicrophone(micAudioPath)
+    if (interrupted || await this.exited !== 0) throw new Error('Android USB recording was interrupted.')
+  }
 
-    if (micAudioPath && existsSync(micAudioPath) && statSync(micAudioPath).size > 0 && this.ffmpegExe) {
-      try {
-        await exec(this.ffmpegExe, [
-          '-nostdin', '-y', '-i', this.rawPath, '-i', micAudioPath,
-          '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'copy', '-c:a', 'aac', '-shortest', this.finalPath,
-        ], { windowsHide: true, timeout: 120_000 })
-        rmSync(this.rawPath, { force: true })
-        rmSync(micAudioPath, { force: true })
-        return
-      } catch {
-        // If muxing fails, keep the valid captured phone video rather than losing the take.
-      }
+  private async addMicrophone(micAudioPath: string) {
+    if (!this.ffmpegExe || !statSync(micAudioPath, { throwIfNoEntry: false })?.size) {
+      throw new Error('Microphone audio was unavailable.')
     }
-    if (micAudioPath) rmSync(micAudioPath, { force: true })
-    rmSync(this.finalPath, { force: true })
-    renameSync(this.rawPath, this.finalPath)
+    // Never overwrite the original until FFmpeg has finished the entire movie.
+    const mixed = this.finalPath.replace(/\.mp4$/i, '.mixed.mp4')
+    try {
+      await exec(this.ffmpegExe, [
+        '-nostdin', '-y', '-i', this.finalPath, '-i', micAudioPath,
+        '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'copy', '-c:a', 'aac', mixed,
+      ], { windowsHide: true, timeout: 120_000 })
+      renameSync(mixed, this.finalPath)
+      rmSync(micAudioPath, { force: true })
+    } finally {
+      rmSync(mixed, { force: true })
+    }
   }
 }

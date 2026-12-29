@@ -47,6 +47,8 @@ The window and recorder share the [local workspace](http://127.0.0.1:4319/) and 
 | `Recordings/` | Local takes with `Recording.mp4` and `info.json`, including unsent notes and markers. Incomplete captures can also leave partial files. |
 | `Tools/` | Optional scrcpy and adb installation. |
 
+After a crash, reopen Repro. **Interrupted recording → Show in Finder** selects the video and narration files that reached disk, even when a recording has incomplete metadata. These files stay local and are excluded from **Retry**. Check playback before importing a usable video. Files that never received a complete media header may be unreadable.
+
 After the workspace accepts a recording, Repro removes the temporary Mac copy. **Saved on Mac → Retry** resumes an eligible upload with the original destination and recording ID. A disconnected repo or different workspace cannot silently receive the retry. For an offline take, choose **Show local recordings**, then upload the finished MP4 in the library. Copy any notes and markers from the sidecar yourself. Keep the local file until the library confirms playback.
 
 ## Build and check

@@ -4,8 +4,9 @@ import {
 } from 'node:fs'
 import { join } from 'node:path'
 import { z } from 'zod'
-import { CHUNK_SIZE, MAX_BYTES, type Recording, type TranscriptionInfo } from '../shared/types.ts'
-import { mediaAvailable, prepareVideo } from './media.ts'
+import { agentActive, CHUNK_SIZE, MAX_BYTES, type Recording, type TranscriptionInfo } from '../shared/types.ts'
+import { redactionError, type Redaction } from '../shared/redaction.ts'
+import { mediaAvailable, prepareVideo, renderRedaction } from './media.ts'
 import type { SettingsStore } from './settings.ts'
 import { identifier, metadataSchema, now, RequestError, Store } from './store.ts'
 import { transcribe, transcriptionStatus } from './transcription.ts'
@@ -17,6 +18,13 @@ export const completeSchema = metadataSchema.extend({
   share: z.boolean(),
   repositoryId: identifier.optional(),
 }).refine(value => !(value.share && value.repositoryId), 'Choose a single destination.')
+
+export const copySchema = z.strictObject({
+  copyId: identifier,
+  expectedUpdatedAt: z.string().max(64),
+  title: metadataSchema.shape.title,
+  edits: z.unknown(),
+})
 
 export function markersWithin(markers: Recording['markers'], durationMs: number) {
   return markers.map(marker => ({ ...marker, atMs: Math.min(marker.atMs, durationMs - 1) }))
@@ -137,18 +145,57 @@ export class Recordings {
       ...fields, project, run, id, createdAt: date, updatedAt: date,
       durationMs: 0, hasAudio: false, width: 0, height: 0,
       status: 'processing', sharedAt: null, sendWhenReady: share, reply: null, error: null,
+      ...((share || run) && this.transcriptionInfo.engine === 'openai' ? { cloudSpeech: true } : {}),
       transcript: [], transcriptState: 'unavailable',
     })
     this.pump()
     return item
   }
 
-  retry(id: string) {
+  // A privacy edit always produces an independent draft. Queue the recipe in
+  // SQLite so closing the editor or restarting Repro cannot lose a long render.
+  editCopy(id: string, { copyId, expectedUpdatedAt, title, edits }: z.infer<typeof copySchema>) {
+    const original = this.store.require(id)
+    const existing = this.store.get(copyId)
+    if (existing || existsSync(this.store.directory(copyId))) {
+      throw new RequestError(409, 'This copy already exists. Check the library before creating another.')
+    }
+    if (original.updatedAt !== expectedUpdatedAt) throw new RequestError(409, 'The recording changed. Open the editor again.')
+    if (!this.media || !original.durationMs || agentActive(original) || original.sendWhenReady) {
+      throw new RequestError(409, 'Wait until the recording and handoff are ready before editing.')
+    }
+    const problem = redactionError(edits, original)
+    if (problem) throw new RequestError(400, problem)
+    const recipe = edits as Redaction
+    // Rebase retained marks. Never bring across free text, transcripts, agent
+    // outputs, a destination or previously exported media from the original.
+    const markers = original.markers
+      .filter(m => m.atMs >= recipe.startMs && m.atMs < recipe.endMs)
+      .map(({ atMs, x, y }) => ({ atMs: atMs - recipe.startMs, x, y, text: '' }))
+    const date = now()
+    const copy = this.store.create({
+      id: copyId, project: original.project, title, notes: '', markers, source: original.source,
+      createdAt: date, updatedAt: date, durationMs: 0, hasAudio: false, width: 0, height: 0,
+      status: 'processing', sharedAt: null, reply: null, error: null, reviewCopy: true,
+      transcript: [], transcriptState: 'unavailable', pendingEdit: { sourceId: id, edits: recipe },
+    })
+    this.pump()
+    return copy
+  }
+
+  retry(id: string, allowCloud = false) {
     const updated = this.store.change(id, item => {
       if (item.status === 'failed') {
+        if (item.pendingEdit && !this.store.get(item.pendingEdit.sourceId)) {
+          throw new RequestError(409, 'The original recording was deleted.')
+        }
         item.status = 'processing'
         item.error = null
       } else if (item.hasAudio && ['failed', 'unavailable'].includes(item.transcriptState) && this.transcription) {
+        if (this.transcriptionInfo.engine === 'openai' && !allowCloud) {
+          throw new RequestError(409, 'Confirm sending the narration to OpenAI before transcribing.')
+        }
+        if (allowCloud && this.transcriptionInfo.engine === 'openai') item.cloudSpeech = true
         item.transcriptState = 'pending'
       } else {
         throw new RequestError(409, 'This recording cannot be retried.')
@@ -159,6 +206,9 @@ export class Recordings {
   }
 
   remove(id: string) {
+    if (this.store.list().some(item => item.status === 'processing' && item.pendingEdit?.sourceId === id)) {
+      throw new RequestError(409, 'An edited copy still needs this recording. Wait for it to finish or delete the copy first.')
+    }
     this.active.get(id)?.abort()
     this.store.delete(id)
     rmSync(this.store.directory(id), { recursive: true, force: true })
@@ -181,14 +231,16 @@ export class Recordings {
     }
   }
 
-  private run({ id, source }: Recording, kind: 'video' | 'audio') {
+  private run(recording: Recording, kind: 'video' | 'audio') {
+    const { id } = recording
     const controller = new AbortController()
     this.active.set(id, controller)
-    const task = kind === 'video' ? this.convert(id, source, controller.signal) : this.listen(id, controller.signal)
+    const task = kind === 'video' ? this.convert(recording, controller.signal) : this.listen(recording, controller.signal)
     void task.catch(error => {
       if (controller.signal.aborted) return
       this.store.change(id, item => {
         if (kind === 'audio') {
+          delete item.cloudSpeech
           item.transcriptState = 'failed'
         } else {
           item.status = 'failed'
@@ -207,28 +259,47 @@ export class Recordings {
     }).catch(() => console.error('Could not update the media queue. Check database and disk access.'))
   }
 
-  private async convert(id: string, source: Recording['source'], signal: AbortSignal) {
-    const result = await prepareVideo(this.source(id), this.store.directory(id), signal, source)
+  private async convert({ id, source, pendingEdit }: Recording, signal: AbortSignal) {
+    if (pendingEdit) {
+      if (id === pendingEdit.sourceId || !this.store.get(pendingEdit.sourceId)?.durationMs) {
+        throw new Error('The original recording is unavailable.')
+      }
+      // A crash may leave staging files or a full render without a committed
+      // recording. Only this unpublished, job-owned directory is disposable.
+      rmSync(this.store.directory(id), { recursive: true, force: true })
+    }
+    const result = pendingEdit
+      ? await renderRedaction(this.store.video(pendingEdit.sourceId), this.store.directory(id), pendingEdit.edits, signal)
+      : await prepareVideo(this.source(id), this.store.directory(id), signal, source)
     signal.throwIfAborted()
     this.store.change(id, item => {
+      delete item.pendingEdit
       Object.assign(item, result)
       item.status = 'draft'
       item.markers = markersWithin(item.markers, result.durationMs)
-      item.transcriptState = !result.hasAudio ? 'silent' : this.transcription ? 'pending' : 'unavailable'
+      const engine = this.transcriptionInfo.engine
+      // The cloud fallback is opt-in for direct handoffs. A draft may contain
+      // speech its owner still intends to mute, even with that setting on.
+      if (!result.hasAudio || engine !== 'openai' || !(item.run?.state === 'waiting' || item.sendWhenReady)) delete item.cloudSpeech
+      item.transcriptState = !result.hasAudio ? 'silent' : engine === 'whisper' || item.cloudSpeech ? 'pending' : 'unavailable'
     })
     try { rmSync(this.source(id), { force: true }) } catch { console.warn('Could not remove the upload source.') }
     this.agents.pump()
   }
 
-  private async listen(id: string, signal: AbortSignal) {
-    const transcript = this.transcription ? await transcribe(this.store.video(id), signal, this.transcriptionOptions) : []
+  private async listen({ id, cloudSpeech }: Recording, signal: AbortSignal) {
+    // A queued local job must not silently switch to cloud if Whisper is removed.
+    const options = cloudSpeech ? this.transcriptionOptions : {}
+    const available = transcriptionStatus(options).available
+    const transcript = available ? await transcribe(this.store.video(id), signal, options) : []
     signal.throwIfAborted()
     const path = join(this.store.directory(id), 'transcript.txt')
     writeFileSync(path + '.tmp', transcript.map(line => '[' + line.atMs + 'ms] ' + line.text).join('\n'), { mode: 0o600 })
     renameSync(path + '.tmp', path)
     this.store.change(id, item => {
+      delete item.cloudSpeech
       item.transcript = markersWithin(transcript, item.durationMs)
-      item.transcriptState = !this.transcription ? 'unavailable' : transcript.length ? 'ready' : 'silent'
+      item.transcriptState = !available ? 'unavailable' : transcript.length ? 'ready' : 'silent'
     })
   }
 

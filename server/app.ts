@@ -1,7 +1,7 @@
 import { pinLabel } from '../shared/types.ts'
 import express, { type ErrorRequestHandler, type Express, type Response } from 'express'
 import { execFile } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, lstatSync } from 'node:fs'
 import { join } from 'node:path'
 import { mkdir, open, writeFile } from 'node:fs/promises'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
@@ -9,17 +9,38 @@ import { z } from 'zod'
 import { agentActive, CHUNK_SIZE, MAX_BYTES, type Workspace } from '../shared/types.ts'
 import { Agents } from './agents.ts'
 import { Devices } from './devices.ts'
+import { setupDiagnostics } from './diagnostics.ts'
 import { protectOrigin, protectOwner, unauthorized, type Config } from './access.ts'
 import { createMcpServer, previewTimes } from './mcp.ts'
 import { findExecutable, getAudio, getFrame } from './media.ts'
 import { PluginInstaller } from './plugin.ts'
 import { completeSchema, markersWithin, Recordings } from './recordings.ts'
+import { mountReview, reopenIssue } from './review.ts'
 import { preferencesPatchSchema, SettingsStore } from './settings.ts'
 import { identifier, isShared, metadataSchema, nameSchema, RequestError, reserveWorkspace, Store } from './store.ts'
 import { downloadWhisperModel, whisperCliAvailable } from './transcription.ts'
 
 function sendMedia(res: Response, file: string) {
   res.sendFile(file, { dotfiles: 'allow', cacheControl: false, lastModified: false })
+}
+
+function retainedSource(store: Store, id: string) {
+  const file = join(store.directory(id), 'source')
+  try {
+    const info = lstatSync(file)
+    if (info.isFile() && info.size > 0) return file
+  } catch { /* A missing source must not prevent opening the library. */ }
+}
+
+// Processing failed, so the upload may not even be video. Never use its title as a filename.
+function originalName(header: Buffer) {
+  if (header.toString('hex', 0, 4) === '1a45dfa3' && header.includes('webm')) return 'original.webm'
+  if (header.toString('latin1', 4, 8) === 'ftyp') {
+    const brand = header.toString('latin1', 8, 12)
+    if (brand === 'qt  ') return 'original.mov'
+    if (/^(isom|iso\d|mp4[12]|avc1|M4V |dash)$/.test(brand)) return 'original.mp4'
+  }
+  return 'original.bin'
 }
 
 function mountAgents(app: Express, store: Store) {
@@ -79,7 +100,9 @@ function mountAgents(app: Express, store: Store) {
 
 const editSchema = z.strictObject({
   metadata: metadataSchema.optional(),
-  action: z.enum(['share', 'withdraw', 'resolve', 'reopen']).optional(),
+  action: z.enum(['share', 'withdraw', 'resolve', 'reopen', 'unresolve']).optional(),
+  requestId: identifier.optional(),
+  expectedUpdatedAt: z.string().max(64).optional(),
 })
 
 export function createApp(config: Config) {
@@ -125,8 +148,11 @@ function openWorkspace(config: Config, release: () => void) {
     if (expected && expected !== store.workspaceId) throw new RequestError(409, 'The Repro workspace changed. Reopen the original workspace.')
     next()
   })
+  app.post('/api/diagnostics', setupDiagnostics(store, settings, { hosted, dev: config.dev }))
+  mountReview(app, store, jobs)
   app.get('/api/workspace', (_req, res) => {
     const recordings = store.list().map(item => {
+      if (item.status === 'failed') return { ...item, originalAvailable: !!retainedSource(store, item.id) }
       if (!agentActive(item)) return item
       const log = agents.liveLog(item.id)
       return log && item.run ? { ...item, run: { ...item.run, log } } : item
@@ -164,9 +190,7 @@ function openWorkspace(config: Config, release: () => void) {
   app.post('/api/settings/whisper', async (_req, res) => {
     if (config.publicOrigin) throw new RequestError(403, 'Whisper setup is only available on a local Repro workspace.')
     if (!whisperCliAvailable()) {
-      throw new RequestError(400, process.platform === 'win32'
-        ? 'Install the Whisper CLI first (pip install openai-whisper).'
-        : 'Install the Whisper CLI first (brew install openai-whisper).')
+      throw new RequestError(400, 'Install the Whisper CLI and make sure whisper is on PATH.')
     }
     try {
       await downloadWhisperModel()
@@ -250,11 +274,16 @@ function openWorkspace(config: Config, release: () => void) {
     res.status(204).end()
   })
   app.post('/api/recordings/:id/agent', (req, res) => {
-    const { repositoryId, edits } = z.strictObject({
+    const { repositoryId, edits, requestId } = z.strictObject({
       repositoryId: identifier,
+      requestId: identifier.optional(),
       edits: z.strictObject({ metadata: metadataSchema, expectedUpdatedAt: z.string().max(64) }).optional(),
     }).parse(req.body)
-    res.status(202).json(agents.start(identifier.parse(req.params.id), repositoryId, edits))
+    res.status(202).json(agents.start(identifier.parse(req.params.id), repositoryId, edits, requestId))
+  })
+  app.get('/api/recordings/:id/attempts', (req, res) => {
+    const { before } = z.strictObject({ before: z.coerce.number().int().positive().optional() }).parse(req.query)
+    res.json(store.attempts(identifier.parse(req.params.id), before))
   })
   app.post('/api/recordings/:id/cancel', (req, res) => {
     res.json(agents.cancel(identifier.parse(req.params.id)))
@@ -300,8 +329,8 @@ function openWorkspace(config: Config, release: () => void) {
       const framesDir = join(store.directory(id), 'frames')
       await mkdir(framesDir, { recursive: true, mode: 0o700 })
       const times = previewTimes(item)
-      for (const [index, atMs] of times.entries()) {
-        const framePath = join(framesDir, `frame-${index}.jpg`)
+      for (const atMs of times) {
+        const framePath = join(framesDir, `frame-${atMs}ms.jpg`)
         if (!existsSync(framePath)) {
           const jpeg = await getFrame(store.video(id), atMs).catch(() => undefined)
           if (!jpeg) continue
@@ -360,8 +389,19 @@ function openWorkspace(config: Config, release: () => void) {
       framePaths,
     })
   })
-  app.get('/api/recordings/:id/:file', (req, res) => {
+  app.get('/api/recordings/:id/:file', async (req, res) => {
     const item = store.require(req.params.id)
+    if (req.params.file === 'original') {
+      const source = item.status === 'failed' && retainedSource(store, item.id)
+      if (!source) throw new RequestError(404, 'Original recording unavailable.')
+      const file = await open(source, 'r')
+      try {
+        const header = Buffer.alloc(64)
+        const { bytesRead } = await file.read(header)
+        res.attachment(originalName(header.subarray(0, bytesRead))).type('application/octet-stream')
+      } finally { await file.close() }
+      return sendMedia(res, source)
+    }
     if (!item.durationMs) throw new RequestError(409, 'Video is still processing.')
     if (req.params.file === 'poster') return sendMedia(res, join(store.directory(item.id), 'poster.jpg'))
     if (req.params.file !== 'video') throw new RequestError(404, 'File not found.')
@@ -369,11 +409,15 @@ function openWorkspace(config: Config, release: () => void) {
     sendMedia(res, store.video(item.id))
   })
   app.post('/api/recordings/:id/retry', (req, res) => {
-    res.json(jobs.retry(identifier.parse(req.params.id)))
+    const { allowCloud } = z.strictObject({ allowCloud: z.boolean().optional() }).parse(req.body ?? {})
+    res.json(jobs.retry(identifier.parse(req.params.id), allowCloud))
   })
   app.patch('/api/recordings/:id', (req, res) => {
-    const { action, metadata } = editSchema.parse(req.body)
+    const { action, metadata, requestId, expectedUpdatedAt } = editSchema.parse(req.body)
     const item = store.change(identifier.parse(req.params.id), item => {
+      if (expectedUpdatedAt && expectedUpdatedAt !== item.updatedAt) {
+        throw new RequestError(409, 'This recording changed. Refresh and review it before saving.')
+      }
       if (['processing', 'failed'].includes(item.status)) throw new RequestError(409, 'Video is not ready yet.')
       if (agentActive(item)) throw new RequestError(409, 'Wait for the agent to finish or stop this run first.')
       if (metadata) {
@@ -384,6 +428,7 @@ function openWorkspace(config: Config, release: () => void) {
         if (project !== item.project) {
           item.reply = null
           item.run = undefined
+          delete item.verification
           item.status = 'draft'
         }
         Object.assign(item, metadata, { project, markers: markersWithin(metadata.markers, item.durationMs) })
@@ -402,13 +447,15 @@ function openWorkspace(config: Config, release: () => void) {
         item.sendWhenReady = false
       } else if (action === 'resolve' && (isShared(item) || item.run?.state === 'review')) {
         item.status = 'resolved'
+      } else if (action === 'unresolve' && item.status === 'resolved') {
+        reopenIssue(item)
       } else if (action === 'reopen' && isShared(item) && item.status !== 'queued') {
         item.status = 'queued'
         item.sharedAt = new Date().toISOString()
       } else {
         throw new RequestError(409, 'This recording has changed. Refresh it and try again.')
       }
-    })
+    }, requestId && (action === 'share' || action === 'reopen') ? { requestId, payload: { action, metadata } } : undefined)
     res.json(item)
   })
   app.delete('/api/recordings/:id', (req, res) => {

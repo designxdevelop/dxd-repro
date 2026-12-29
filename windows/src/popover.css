@@ -24,6 +24,11 @@ html, body {
 
 [hidden] { display: none !important; }
 
+/* Let a tiling window manager size the recorder. Keep the controls together
+   when a compositor gives this window a large share of the desktop. */
+html.linux, html.linux body { width: 100%; }
+.linux #app { max-width: 460px; margin-inline: auto; }
+
 button, select, input, textarea {
   font: inherit;
   color: inherit;
@@ -367,3 +372,5 @@ button {
 #review-list .link-btn { padding: 5px 0; }
 #review-list .link-btn:first-child { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 #review-title { overflow-wrap: anywhere; }
+#review-panel .live-actions { gap: 6px; flex-wrap: wrap; }
+#review-panel .live-actions button { padding-inline: 8px; white-space: nowrap; }

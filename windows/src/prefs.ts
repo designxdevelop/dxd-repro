@@ -2,8 +2,10 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { CaptureSource, SendMode } from './types.ts'
+import { linuxDataRoot } from '../../shared/linux.ts'
 
 export function appDataRoot(env = process.env): string {
+  if (process.platform === 'linux') return linuxDataRoot(env)
   return join(env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local'), 'Repro')
 }
 

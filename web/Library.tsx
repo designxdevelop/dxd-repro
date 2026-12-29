@@ -5,7 +5,8 @@ import {
 } from 'lucide-react'
 import { agentActive, type Recording } from '../shared/types.ts'
 import { api, message, time } from './api.ts'
-import { Confirmation, IconButton, McpIcon, Menu, Option, Spinner } from './ui.tsx'
+import { Confirmation, IconButton, McpIcon, Menu, Modal, Option, Spinner } from './ui.tsx'
+import { ReviewEditor } from './AfterRecording.tsx'
 import type { Transfer, Upload as UploadJob } from './uploads.ts'
 
 export const example: Recording = {
@@ -39,8 +40,11 @@ export function Status({ item }: { item: Recording }) {
     run?.state === 'running' ? ['Running Codex', 'active'] :
     run?.state === 'failed' ? ['Run failed', 'bad'] :
     run?.state === 'cancelled' ? ['Stopped', 'private'] :
+    item.receipt?.state === 'reopened' ? ['Reopened', 'review'] :
     run?.state === 'review' ? ['Ready for review', 'review'] :
     item.sendWhenReady ? ['Preparing for MCP', 'active'] :
+    item.receipt?.state === 'claimed' ? ['Claimed', 'progress'] :
+    item.receipt?.state === 'replied' ? ['Replied', 'review'] :
     status === 'in_progress' ? ['In progress', 'progress'] :
     status === 'queued' ? ['Queued', 'pending'] : ['Draft', 'private']
   return <span className={'status ' + tone}>
@@ -113,13 +117,15 @@ function matches(item: Recording, filter: string) {
 function SessionSummary({ item }: { item: Recording }) {
   const files = item.run?.changedFiles?.length
   const summary = item.reply || item.run?.message || item.notes
+  const codex = item.receipt ? item.receipt.destination === 'codex' : !!item.run
   return <>
-    <span className="session-source">{item.run ? <SquareTerminal size={19} /> : <McpIcon size={19} />}</span>
+    <span className="session-source">{codex ? <SquareTerminal size={19} /> : <McpIcon size={19} />}</span>
     <span className="row-text">
       <span className="row-name"><strong>{item.title}</strong></span>
       {summary && <span className="session-summary">{summary}</span>}
       <span className="row-meta">
-        {item.run ? 'Codex' : 'MCP'}<span className="meta-dot" /><span className="row-project">{item.project}</span>
+        {codex ? 'Codex' : 'MCP'}<span className="meta-dot" /><span className="row-project">{item.project}</span>
+        {item.receipt && item.receipt.attempt > 1 && <><span className="meta-dot" />{item.receipt.attempt} attempts</>}
         <span className="meta-dot" /><span title={new Date(item.updatedAt).toLocaleString()}>{shortDate(item.updatedAt)}</span>
         {!!files && <><span className="meta-dot" />{files} {files === 1 ? 'file' : 'files'}</>}
       </span>
@@ -138,11 +144,11 @@ export function Library({ items, open, send, notify, refresh, disabled, compact,
   const search = useRef<HTMLInputElement>(null)
   const [searching, setSearching] = useState(Boolean(query))
   const [dismissed, setDismissed] = useState(false)
-  const entries = sessions ? items.filter(item => item.run || item.sharedAt || item.sendWhenReady)
+  const entries = sessions ? items.filter(item => item.receipt || item.run || item.sharedAt || item.sendWhenReady)
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)) : items
   const needle = query.trim().toLowerCase()
   const visible = entries.filter(item => matches(item, filter) && (!needle ||
-    [item.title, item.project, item.notes, item.reply, item.run?.message, ...(item.run?.changedFiles ?? []),
+    [item.title, item.project, item.notes, item.reply, item.verification?.note, item.run?.message, ...(item.run?.changedFiles ?? []),
       ...item.transcript.map(line => line.text), ...item.markers.map(mark => mark.text)]
       .some(text => text?.toLowerCase().includes(needle))))
   if (!sessions && !items.length && !dismissed && !query && filter === filters[0]) visible.push(example)
@@ -259,23 +265,42 @@ export function Library({ items, open, send, notify, refresh, disabled, compact,
   </section>
 }
 
-export function UploadProgress({ transfer, job }: { transfer: Transfer; job: UploadJob }) {
+export function UploadProgress({ transfer, job, media }: { transfer: Transfer; job: UploadJob; media: boolean }) {
   const [discard, setDiscard] = useState(false)
+  const [review, setReview] = useState(false)
+  const recovered = !transfer.uncertain && transfer.error ? job.recovered : undefined
+  const size = transfer.total < 1024 ** 2 ? Math.ceil(transfer.total / 1024) + ' KiB' : (transfer.total / 1024 ** 2).toFixed(1) + ' MiB'
   const pct = Math.floor(transfer.sent * 100 / Math.max(transfer.total, 1))
   return <div className="transfer">
-    {transfer.error ? <CircleAlert size={20} /> : <Spinner />}
+    {recovered?.recovery === 'review' ? <FileVideo size={20} /> : transfer.error ? <CircleAlert size={20} /> : <Spinner />}
     <div className="transfer-info"><strong>{transfer.title}</strong>
-      <span role="status">{transfer.error || (pct >= 100 ? 'Saving…' : 'Uploading · ' + pct + '%')}</span>
+      <span role="status">{recovered && <>{recovered.fields.project} · {size} · </>}
+        {transfer.error || (pct >= 100 ? 'Saving…' : 'Uploading · ' + pct + '%')}</span>
       {!transfer.error && <progress max={100} value={pct} aria-label="Upload progress" />}</div>
     {transfer.error && <div className="inline">
       <IconButton label="Download original" onClick={() => job.download()}><ArrowDownToLine size={17} /></IconButton>
-      {transfer.uncertain ? <button type="button" className="primary" onClick={() => void job.reconcile()}>Check status</button> : <>
+      {transfer.uncertain ? <button type="button" className="primary" onClick={() => void job.reconcile()}>Check status</button> : recovered ? <>
+        <IconButton label="Discard recording" onClick={() => setDiscard(true)}><Trash2 size={16} /></IconButton>
+        <button type="button" className="primary" onClick={() => setReview(true)}>Review recording</button>
+      </> : <>
         <IconButton label="Discard upload" onClick={() => setDiscard(true)}><Trash2 size={16} /></IconButton>
-        {transfer.canDraft && <button type="button" className="secondary" onClick={() => void job.save(true)}>Save draft</button>}
-        <button type="button" className="primary" onClick={() => void job.save()}>Resume</button>
+        {media && transfer.canDraft && <button type="button" className="secondary" onClick={() => void job.save(true)}>Save draft</button>}
+        {media && <button type="button" className="primary" onClick={() => void job.save()}>Resume</button>}
       </>}
     </div>}
-    {discard && <Confirmation title="Discard upload?" action="Discard" close={() => setDiscard(false)} confirm={async () => { await job.discard(); setDiscard(false) }}>
+    {review && recovered && <Modal title={recovered.recovery === 'incomplete' ? 'Incomplete recording' : 'Review recording'}
+      className="recovery-review" close={() => setReview(false)}>
+      <p className="subtle">{recovered.fields.project} · {recovered.recovery === 'incomplete' && 'The end may be missing. '}
+        {media ? 'Saving creates a private draft. No agent will receive it.'
+          : 'This video stays in your browser. Install FFmpeg and FFprobe, then restart Repro to save a private draft.'}</p>
+      <ReviewEditor source={recovered.video} initial={recovered.fields} annotate={markers => job.annotate(markers)} />
+      <div className="actions">
+        <button className="secondary" onClick={() => setReview(false)}>Keep in browser</button>
+        {media ? <button className="primary" onClick={() => { setReview(false); void job.save(true) }}>Save draft</button>
+          : <button className="primary" onClick={() => job.download()}>Download original</button>}
+      </div>
+    </Modal>}
+    {discard && <Confirmation title={recovered ? 'Discard recording?' : 'Discard upload?'} action="Discard" close={() => setDiscard(false)} confirm={async () => { await job.discard(); setDiscard(false) }}>
       The unsaved recording will be removed from this browser and the server.
     </Confirmation>}
   </div>

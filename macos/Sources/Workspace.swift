@@ -44,6 +44,7 @@ struct RepositoryChoice: Encodable, Identifiable {
 }
 
 struct Workspace: Decodable {
+    struct TranscriptionInfo: Decodable { let engine: String }
     struct Preferences: Decodable, Equatable {
         let workspaceId: String
         let project: String?
@@ -84,19 +85,21 @@ struct Workspace: Decodable {
     let repositories: [Repository]
     let media: Bool
     let transcription: Bool?
+    let transcriptionInfo: TranscriptionInfo?
     let astra: Bool
     let localAgent: String
     let preferences: Preferences?
     let recordings: [Existing]
 
     init(workspaceId: String, projects: [String], repositories: [Repository], media: Bool,
-         transcription: Bool? = nil, astra: Bool, localAgent: String,
+         transcription: Bool? = nil, transcriptionInfo: TranscriptionInfo? = nil, astra: Bool, localAgent: String,
          preferences: Preferences? = nil, recordings: [Existing]) {
         self.workspaceId = workspaceId
         self.projects = projects
         self.repositories = repositories
         self.media = media
         self.transcription = transcription
+        self.transcriptionInfo = transcriptionInfo
         self.astra = astra
         self.localAgent = localAgent
         self.preferences = preferences
@@ -174,6 +177,14 @@ struct Take: Codable, Identifiable {
 }
 
 struct Outbox {
+    // An interrupted capture can be an unfinished movie or separate USB
+    // tracks. Keep Finder recovery distinct from a Take eligible for upload.
+    struct Interrupted: Identifiable {
+        let id: String
+        let label: String
+        let files: [URL]
+    }
+
     static let support = URL.applicationSupportDirectory.appending(path: "Repro", directoryHint: .isDirectory)
     let root: URL
     init(root: URL = Outbox.support.appending(path: "Recordings", directoryHint: .isDirectory)) { self.root = root }
@@ -187,19 +198,43 @@ struct Outbox {
         try JSONEncoder().encode(take).write(to: folder(take).appending(path: "info.json"), options: .atomic)
     }
 
-    func pending() -> [Take] {
+    func contents() -> (pending: [Take], interrupted: [Interrupted]) {
+        var pending: [Take] = []
+        var interrupted: [Interrupted] = []
         let directories = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)) ?? []
-        let takes: [Take] = directories.compactMap { directory in
-            guard UUID(uuidString: directory.lastPathComponent) != nil,
-                  (try? directory.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink == false,
-                  let data = try? Data(contentsOf: directory.appending(path: "info.json")),
-                  let take = try? JSONDecoder().decode(Take.self, from: data),
-                  take.id == directory.lastPathComponent, take.isFinal,
-                  (try? movie(take).resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]))?.isRegularFile == true
-            else { return nil }
-            return take
+        for directory in directories {
+            let id = directory.lastPathComponent
+            guard UUID(uuidString: id) != nil,
+                  let values = try? directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+                  values.isDirectory == true, values.isSymbolicLink == false else { continue }
+            let take = metadata(in: directory)
+            if let take, take.isFinal, isNonemptyFile(movie(take)) {
+                pending.append(take)
+                continue
+            }
+            let files = ["Recording.mp4", "Screen.mov", "Screen.mp4", "Narration.m4a"]
+                .map { directory.appending(path: $0) }.filter(isNonemptyFile)
+            guard !files.isEmpty else { continue }
+            let label = take.map { $0.project + " · " + $0.title } ?? "Recording · " + id.prefix(8)
+            interrupted.append(Interrupted(id: id, label: label, files: files))
         }
-        return takes.sorted { $0.title.localizedStandardCompare($1.title) == .orderedDescending }
+        pending.sort { $0.title.localizedStandardCompare($1.title) == .orderedDescending }
+        interrupted.sort { $0.label.localizedStandardCompare($1.label) == .orderedDescending }
+        return (pending, interrupted)
+    }
+
+    private func metadata(in directory: URL) -> Take? {
+        let info = directory.appending(path: "info.json")
+        guard isNonemptyFile(info), let data = try? Data(contentsOf: info),
+              let take = try? JSONDecoder().decode(Take.self, from: data),
+              take.id == directory.lastPathComponent else { return nil }
+        return take
+    }
+
+    private func isNonemptyFile(_ url: URL) -> Bool {
+        guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
+        else { return false }
+        return values.isRegularFile == true && values.isSymbolicLink == false && (values.fileSize ?? 0) > 0
     }
 
     func discard(_ take: Take) throws { try FileManager.default.removeItem(at: folder(take)) }

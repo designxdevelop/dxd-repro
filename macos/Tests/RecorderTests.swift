@@ -40,12 +40,13 @@ private struct Scratch {
         try? FileManager.default.removeItem(at: folder)
     }
     func workspace(binding: String? = nil, agent: String = "ready", review: Bool = false,
-                   hasKey: Bool = false, media: Bool = true) -> Workspace {
+                   hasKey: Bool = false, media: Bool = true, speech: String? = nil) -> Workspace {
         let repos = binding.map {
             [Repository(id: $0, project: "Storefront", repo: "/workspace", apply: false, astra: review)]
         } ?? []
         return Workspace(workspaceId: id, projects: ["General", "Storefront"], repositories: repos,
-                         media: media, astra: hasKey, localAgent: agent, recordings: [])
+                         media: media, transcriptionInfo: speech.map { .init(engine: $0) },
+                         astra: hasKey, localAgent: agent, recordings: [])
     }
 }
 
@@ -75,7 +76,7 @@ struct RecorderTests {
         #expect(!model.requestScreenRecording([try #require(URL(string: "/screen", relativeTo: screen))]))
         #expect(model.confirmation == original)
         #expect(model.phase == .idle && model.current == nil)
-        #expect(f.outbox.pending().isEmpty)
+        #expect(f.outbox.contents().pending.isEmpty)
     }
 
     @Test func screenRequestSurvivesStartupWithoutChangingSavedSettings() async {
@@ -120,7 +121,7 @@ struct RecorderTests {
         #expect(model.source == .android && !model.screenRequested)
         #expect(!model.microphone && model.computerAudio)
         #expect(model.delivery == .codex && model.project == "Storefront")
-        #expect(f.outbox.pending().isEmpty)
+        #expect(f.outbox.contents().pending.isEmpty)
     }
 
     @Test func staleAndDuplicateScreenRequestsCannotStartCapture() async {
@@ -146,7 +147,7 @@ struct RecorderTests {
         }
         #expect(!model.working && !model.screenRequested)
         #expect(model.source == .simulator && service.starts == 0)
-        #expect(f.outbox.pending().isEmpty)
+        #expect(f.outbox.contents().pending.isEmpty)
     }
 
     @Test func permissionFailureHasNoSideEffects() async {
@@ -159,7 +160,8 @@ struct RecorderTests {
         #expect(model.current == nil)
         #expect(model.error?.contains("Microphone") == true)
         #expect(service.starts == 0)
-        #expect(f.outbox.pending().isEmpty)
+        #expect(f.outbox.contents().pending.isEmpty)
+        #expect(f.outbox.contents().interrupted.isEmpty)
     }
 
     @Test func reviewInterceptsCountdownAndPersistsPins() async throws {
@@ -171,6 +173,7 @@ struct RecorderTests {
         await model.start(using: SampleCapture()) { true }
         model.stop()
         #expect(model.phase == .countdown)
+        #expect(!model.canSaveDraft)
         #expect(model.remaining == 5)
         let take = try #require(model.current)
         model.review(take)
@@ -180,7 +183,7 @@ struct RecorderTests {
         model.editMarkers { $0.append(Marker(atMs: 420, text: "Here", x: 0.15, y: 0.8)) }
         model.keepLocal()
         #expect(model.phase == .idle)
-        let saved = try #require(f.outbox.pending().first)
+        let saved = try #require(f.outbox.contents().pending.first)
         #expect(saved.markers == [Marker(atMs: 420, text: "Here", x: 0.15, y: 0.8)])
         let payload = try JSONSerialization.jsonObject(with: saved.payload(bytes: 1)) as? [String: Any]
         let markers = try #require(payload?["markers"] as? [[String: Any]])
@@ -216,6 +219,94 @@ struct RecorderTests {
         #expect(f.recorder().afterRecording == .immediate)
     }
 
+    @Test(arguments: [Delivery.codex, .mcp])
+    func savingAPrivateDraftChangesOnlyThisRecording(_ target: Delivery) async throws {
+        let f = Scratch()
+        defer { f.remove() }
+        // Port zero cannot accept connections. Exercise a failed upload without
+        // touching a developer's workspace, then inspect the on-disk retry.
+        let runtime = WorkspaceRuntime(client: WorkspaceClient(port: 0))
+        let model = Recorder(runtime: runtime, outbox: f.outbox, defaults: f.defaults)
+        f.defaults.set("Storefront", forKey: "workspace." + f.id)
+        f.defaults.set(target == .codex ? f.id : "mcp", forKey: "workspace." + f.id + ".delivery.Storefront")
+        let workspace = f.workspace(binding: f.id, review: true, hasKey: true, speech: "openai")
+        model.update(workspace)
+        model.afterRecording = target == .codex ? .countdown : .review
+        model.notes = "Keep my note"
+        await model.start(using: SampleCapture()) { true }
+        model.markerText = "Wrong quantity"
+        model.stop()
+        let original = try #require(model.current)
+        #expect(original.delivery == target)
+        #expect(model.phase == (target == .codex ? .countdown : .reviewing))
+        #expect(model.canSaveDraft)
+        #expect(model.reviewNotice?.contains("trim or redact") == true)
+        #expect(model.reviewNotice?.contains("OpenAI") == true)
+        #expect(model.reviewNotice?.contains("Astra") == (target == .codex))
+        if target == .mcp {
+            model.editMarkers { $0[0].text = "After review" }
+        }
+        model.saveCurrentAsDraft()
+        #expect(model.phase == .sending && model.current == nil)
+        #expect(!model.canSaveDraft && model.delivery == target)
+        let draft = try #require(f.outbox.contents().pending.first)
+        #expect(draft.id == original.id && draft.workspaceID == f.id && draft.project == "Storefront")
+        #expect(draft.delivery == .draft && draft.notes == "Keep my note")
+        #expect(draft.markers.first?.text == (target == .mcp ? "After review" : "Wrong quantity"))
+        let body = try #require(JSONSerialization.jsonObject(with: draft.payload(bytes: 9)) as? [String: Any])
+        #expect(body["share"] as? Bool == false && body["repositoryId"] == nil)
+        for _ in 0..<100 {
+            if !model.working { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(model.error != nil && model.phase == .idle)
+        #expect(model.retryable.map(\.delivery) == [.draft])
+        model.send(original)
+        #expect(model.phase == .idle)
+        let reopened = f.recorder()
+        reopened.update(workspace)
+        #expect(reopened.delivery == target)
+        #expect(reopened.retryable.map(\.delivery) == [.draft])
+        reopened.review(draft)
+        #expect(!reopened.canSaveDraft && reopened.cloudNotice == nil)
+    }
+
+    @Test func aReopenedHandoffCannotBeReassignedToDraft() throws {
+        let f = Scratch()
+        defer { f.remove() }
+        var take = try Take(workspaceID: f.id, project: "General", delivery: .mcp, repo: nil, title: "Unconfirmed send")
+        take.isFinal = true
+        try f.outbox.persist(take)
+        try Data("clip".utf8).write(to: f.outbox.movie(take))
+        let model = f.recorder()
+        model.update(f.workspace(speech: "whisper"))
+        model.review(take)
+        #expect(!model.canSaveDraft && model.cloudNotice == nil)
+        model.saveCurrentAsDraft()
+        #expect(model.phase == .reviewing && model.current?.delivery == .mcp)
+        #expect(f.outbox.contents().pending.first?.delivery == .mcp)
+    }
+
+    @Test func failedDraftWriteStopsTheCountdown() async throws {
+        let f = Scratch()
+        defer { f.remove() }
+        f.defaults.set("mcp", forKey: "workspace." + f.id + ".delivery.General")
+        let model = f.recorder()
+        model.update(f.workspace())
+        await model.start(using: SampleCapture()) { true }
+        model.stop()
+        let take = try #require(model.current)
+        #expect(model.phase == .countdown && model.canSaveDraft)
+        let info = f.outbox.folder(take).appending(path: "info.json")
+        try FileManager.default.removeItem(at: info)
+        try FileManager.default.createDirectory(at: info, withIntermediateDirectories: false)
+        model.saveCurrentAsDraft()
+        model.sendCurrent()
+        #expect(model.phase == .reviewing && model.error?.contains("Nothing was sent") == true)
+        #expect(model.current?.id == take.id && model.remaining == 5)
+        #expect(FileManager.default.fileExists(atPath: f.outbox.movie(take).path))
+    }
+
     @Test func stopPersistsOfflineAndDiscardKeepsTheEarlierClip() async throws {
         let f = Scratch()
         defer { f.remove() }
@@ -230,7 +321,7 @@ struct RecorderTests {
         model.mark()
         model.markerText = "Step two"
         model.stop()
-        let saved = try #require(f.outbox.pending().first)
+        let saved = try #require(f.outbox.contents().pending.first)
         #expect(saved.markers.map(\.text) == ["Step one", "Step two"])
         #expect(saved.notes == "Refresh the cart total")
         #expect(saved.isFinal && saved.delivery == .draft)
@@ -238,8 +329,80 @@ struct RecorderTests {
         #expect(model.phase == .idle)
         await model.start(using: SampleCapture()) { true }
         model.stop(discard: true)
-        #expect(f.outbox.pending().map(\.id) == [saved.id])
+        #expect(f.outbox.contents().pending.map(\.id) == [saved.id])
+        #expect(f.outbox.contents().interrupted.isEmpty)
         #expect(f.recorder().pending.first?.id == saved.id)
+    }
+
+    @Test func interruptedCaptureStaysLocalAfterFailureAndRelaunch() async throws {
+        let f = Scratch()
+        defer { f.remove() }
+        let model = f.recorder()
+        let workspace = f.workspace(binding: f.id)
+        f.defaults.set("Storefront", forKey: "workspace." + f.id)
+        f.defaults.set(f.id, forKey: "workspace." + f.id + ".delivery.Storefront")
+        model.update(workspace)
+        model.afterRecording = .immediate
+        let service = SampleCapture()
+        await model.start(using: service) { true }
+        let take = try #require(model.current)
+        #expect(take.delivery == .codex)
+        model.refreshOutbox()
+        #expect(model.interrupted.isEmpty)
+        service.onFinished?(.failure(CaptureError("Screen capture failed.")))
+        #expect(model.phase == .idle)
+        #expect(model.error == "Screen capture failed.")
+        #expect(model.interrupted.map(\.id) == [take.id])
+        #expect(model.pending.isEmpty && model.retryable.isEmpty)
+
+        let reopened = f.recorder()
+        reopened.update(workspace)
+        let recovered = try #require(reopened.interrupted.first)
+        #expect(recovered.files.map { $0.resolvingSymlinksInPath() } == [f.outbox.movie(take).resolvingSymlinksInPath()])
+        #expect(recovered.label.contains("Storefront"))
+        #expect(reopened.pending.isEmpty && reopened.retryable.isEmpty)
+        reopened.review(take)
+        reopened.send(take)
+        #expect(reopened.phase == .idle && reopened.current == nil)
+        #expect(throws: CaptureError.self) { try take.payload(bytes: 9) }
+        try FileManager.default.removeItem(at: f.outbox.movie(take))
+        reopened.refreshOutbox()
+        #expect(reopened.interrupted.isEmpty)
+    }
+
+    @Test func recoveryFindsOnlySavedCaptureMediaEvenWhenMetadataIsDamaged() throws {
+        let f = Scratch()
+        defer { f.remove() }
+        let take = try Take(workspaceID: f.id, project: "General", delivery: .mcp, repo: nil, title: "Phone")
+        try f.outbox.persist(take)
+        let directory = f.outbox.folder(take)
+        let screen = directory.appending(path: "Screen.mov")
+        let narration = directory.appending(path: "Narration.m4a")
+        try Data("video".utf8).write(to: screen)
+        try Data("mic".utf8).write(to: narration)
+        try Data().write(to: f.outbox.movie(take))
+        try Data("unrelated".utf8).write(to: directory.appending(path: "Other.mp4"))
+        let android = directory.appending(path: "Screen.mp4")
+        try FileManager.default.createSymbolicLink(at: android, withDestinationURL: screen)
+        let model = f.recorder()
+        model.update(f.workspace())
+        func selectedFiles() -> [URL] {
+            model.interrupted.flatMap(\.files).map { $0.resolvingSymlinksInPath() }
+        }
+        #expect(model.interrupted.map(\.id) == [take.id])
+        #expect(selectedFiles() == [screen, narration].map { $0.resolvingSymlinksInPath() })
+        #expect(model.pending.isEmpty && model.retryable.isEmpty)
+        try FileManager.default.removeItem(at: android)
+        try FileManager.default.moveItem(at: screen, to: android)
+        try Data("{".utf8).write(to: directory.appending(path: "info.json"))
+        model.refreshOutbox()
+        #expect(selectedFiles() == [android, narration].map { $0.resolvingSymlinksInPath() })
+        try FileManager.default.removeItem(at: android)
+        model.refreshOutbox()
+        #expect(selectedFiles() == [narration.resolvingSymlinksInPath()])
+        try FileManager.default.removeItem(at: narration)
+        model.refreshOutbox()
+        #expect(model.interrupted.isEmpty && model.pending.isEmpty)
     }
 
     @Test func stalePermissionCannotStartOrFinishANewTake() async {
@@ -458,7 +621,7 @@ struct RecorderTests {
         func render(_ label: String) throws {
             let view = NSHostingView(rootView: RecorderMenu(model: model))
             let size = view.fittingSize
-            #expect(size.width == 356)
+            #expect(size.width == (model.phase == .reviewing ? 560 : 356))
             #expect((250...635).contains(size.height))
             guard let directory = ProcessInfo.processInfo.environment["REPRO_RENDER_DIR"] else { return }
             view.frame = NSRect(origin: .zero, size: size)
@@ -481,6 +644,28 @@ struct RecorderTests {
         model.mark()
         try render("recording")
         model.stop(discard: true)
+        let service = SampleCapture()
+        await model.start(using: service) { true }
+        service.onFinished?(.failure(CaptureError("Capture interrupted.")))
+        try render("interrupted")
+        model.afterRecording = .review
+        await model.start(using: SampleCapture()) { true }
+        model.stop()
+        model.keepLocal()
+        await model.start(using: service) { true }
+        service.onFinished?(.failure(CaptureError("Capture interrupted.")))
+        #expect(model.interrupted.count == 2)
+        #expect(model.pending.count == 1 && model.retryable.count == 1)
+        try render("interrupted-and-saved")
+        model.update(f.workspace(binding: f.id, review: true, hasKey: true, speech: "openai"))
+        model.afterRecording = .countdown
+        await model.start(using: SampleCapture()) { true }
+        model.stop()
+        try render("save-draft-countdown")
+        model.review(try #require(model.current))
+        #expect(model.canSaveDraft)
+        try render("save-draft-review")
+        model.keepLocal()
     }
 }
 
