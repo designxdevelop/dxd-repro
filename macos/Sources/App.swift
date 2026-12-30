@@ -17,7 +17,7 @@ struct ReproApp {
 
 @MainActor
 private final class MenuDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, SPUUpdaterDelegate {
-    private var updates: SPUStandardUpdaterController?
+    private var updates: UpdateCommand?
     private let model = Recorder()
     private let panel = NSPopover()
     private var workspaceWindow: WorkspaceWindow?
@@ -36,7 +36,16 @@ private final class MenuDelegate: NSObject, NSApplicationDelegate, NSPopoverDele
         button.imagePosition = .imageLeading
         button.font = .monospacedDigitSystemFont(ofSize: 13, weight: .medium)
         button.setAccessibilityLabel("Repro")
-        let view = NSHostingController(rootView: RecorderMenu(model: model))
+        if Bundle.main.object(forInfoDictionaryKey: "SUPublicEDKey") != nil {
+            let controller = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: self, userDriverDelegate: nil)
+            updates = UpdateCommand(availability: controller.updater.publisher(for: \.canCheckForUpdates),
+                                    recorderBusy: { [model] in model.working }) { [weak self] in
+                self?.panel.performClose(nil)
+                NSApp.activate()
+                controller.checkForUpdates(nil)
+            }
+        }
+        let view = NSHostingController(rootView: RecorderMenu(model: model, updates: updates))
         view.sizingOptions = .preferredContentSize
         panel.contentViewController = view
         panel.delegate = self
@@ -62,9 +71,6 @@ private final class MenuDelegate: NSObject, NSApplicationDelegate, NSPopoverDele
         // Normal launches and screen links both start with the compact
         // recorder. Create the full window only after an explicit request.
         show()
-        if Bundle.main.object(forInfoDictionaryKey: "SUPublicEDKey") != nil {
-            updates = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: self, userDriverDelegate: nil)
-        }
     }
 
     func updaterShouldRelaunchApplication(_ updater: SPUUpdater) -> Bool {
@@ -146,6 +152,7 @@ private final class MenuDelegate: NSObject, NSApplicationDelegate, NSPopoverDele
         }
         let repro = submenu("Repro")
         repro.addItem(withTitle: "About Repro", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        updates?.add(to: repro)
         repro.addItem(.separator())
         repro.addItem(withTitle: "Settings…", action: #selector(showSettings), keyEquivalent: ",").target = self
         repro.addItem(.separator())

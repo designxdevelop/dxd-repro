@@ -16,6 +16,8 @@ No repository is required to try the recorder. Open the included [12-second cart
 
 Use **Settings → Setup check → Run checks** to test playback, export an edited sample and check the Git checkout and Codex sign-in without running an agent. Browser screen and microphone tests ask for permission separately and release the inputs after the check. In the desktop app, use **Save draft** to test a real capture.
 
+To [check for a Mac update now](docs/mac.md#check-for-updates), open **More options (…) → Check for Updates…** in the recorder or **Repro → Check for Updates…** in the library.
+
 <br clear="right">
 
 ## Start on Linux

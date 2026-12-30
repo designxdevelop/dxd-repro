@@ -33,6 +33,7 @@ private struct RowLabel: View {
 
 struct RecorderMenu: View {
     @Bindable var model: Recorder
+    var updates: UpdateCommand? = nil
     @State private var choices: [RepositoryChoice] = []
     @State private var connecting = false
     @State private var apply = false
@@ -126,6 +127,10 @@ struct RecorderMenu: View {
                     Button("Refresh workspace") { Task { await model.refresh() } }
                     Divider()
                     Button("About Repro", action: about)
+                    if let updates {
+                        Button(UpdateCommand.title, action: updates.checkForUpdates)
+                            .disabled(!updates.isEnabled)
+                    }
                     Button("Quit Repro") { NSApplication.shared.terminate(nil) }.keyboardShortcut("q")
                 } label: {
                     Image(systemName: "ellipsis.circle").font(.system(size: 16)).frame(width: 23, height: 24)

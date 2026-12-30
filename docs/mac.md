@@ -65,6 +65,13 @@ open artifacts/Repro.app
 
 The build creates `Repro.app` and an architecture-specific zip in `artifacts/`. It includes Node, the web app, the server, the plugin and notices. The build is ad hoc signed for local use. Public distribution requires a separate signing and notarization process. Move the app to its intended location before installing the plugin, which records the path to the bundled runtime.
 
-## Automatic updates
+## Check for updates
 
-The signed distribution uses Sparkle. Install the first Sparkle-enabled build in Applications manually. It checks for updates automatically and defers relaunch while recording, processing or running background jobs. Existing Mac builds without Sparkle cannot discover that first update. Local builds without a public key leave the updater off. See the [release guide](releasing.md) for signing and publication.
+The [signed Mac app](https://designxdevelop.com/repro/) checks for updates automatically. Starting with 1.3.1, you can also check immediately from either menu.
+
+- In the menu bar recorder, open **More options (…) → Check for Updates…**
+- With the library window active, choose **Repro → Check for Updates…** in the Mac menu bar.
+
+Sparkle shows the available update or tells you the app is current. Finish any recording or review first. If a background update is already downloading, the command becomes available again when it finishes. Repro defers automatic relaunch during capture, processing, active jobs and downloads.
+
+If you have an older version without the command, you can [download the signed Mac app](https://designxdevelop.com/repro/), quit Repro and replace the app in Applications. Your local workspace stays in Application Support. Local builds without a Sparkle public key omit the command. See the [release guide](releasing.md) for signing and publication.
