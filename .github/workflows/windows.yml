@@ -14,7 +14,7 @@ concurrency:
 jobs:
   test-windows:
     name: Core & Desktop Tests (Windows)
-    runs-on: windows-latest
+    runs-on: blacksmith-4vcpu-windows-2025
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
@@ -69,7 +69,7 @@ jobs:
     needs: test-windows
     if: github.ref_type == 'tag' || github.event_name == 'workflow_dispatch'
     environment: windows-release
-    runs-on: windows-latest
+    runs-on: blacksmith-4vcpu-windows-2025
     timeout-minutes: 30
     permissions:
       contents: read
