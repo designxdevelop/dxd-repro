@@ -16,7 +16,8 @@ struct ReproApp {
 }
 
 @MainActor
-private final class MenuDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, SPUUpdaterDelegate {
+private final class MenuDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate, SPUUpdaterDelegate,
+                                  @MainActor SPUStandardUserDriverDelegate {
     private var updates: UpdateCommand?
     private let model = Recorder()
     private let panel = NSPopover()
@@ -37,13 +38,14 @@ private final class MenuDelegate: NSObject, NSApplicationDelegate, NSPopoverDele
         button.font = .monospacedDigitSystemFont(ofSize: 13, weight: .medium)
         button.setAccessibilityLabel("Repro")
         if Bundle.main.object(forInfoDictionaryKey: "SUPublicEDKey") != nil {
-            let controller = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: self, userDriverDelegate: nil)
+            let controller = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: self, userDriverDelegate: self)
             updates = UpdateCommand(availability: controller.updater.publisher(for: \.canCheckForUpdates),
                                     recorderBusy: { [model] in model.working }) { [weak self] in
                 self?.panel.performClose(nil)
                 NSApp.activate()
                 controller.checkForUpdates(nil)
             }
+            updates?.onChange = { [weak self] in self?.renderStatus() }
         }
         let view = NSHostingController(rootView: RecorderMenu(model: model, updates: updates))
         view.sizingOptions = .preferredContentSize
@@ -71,6 +73,37 @@ private final class MenuDelegate: NSObject, NSApplicationDelegate, NSPopoverDele
         // Normal launches and screen links both start with the compact
         // recorder. Create the full window only after an explicit request.
         show()
+    }
+
+    var supportsGentleScheduledUpdateReminders: Bool { true }
+
+    func standardUserDriverWillHandleShowingUpdate(_ handleShowingUpdate: Bool, forUpdate update: SUAppcastItem,
+                                                  state: SPUUserUpdateState) {
+        updates?.show(version: update.displayVersionString, stage: state.stage)
+    }
+
+    func updater(_ updater: SPUUpdater, willInstallUpdateOnQuit item: SUAppcastItem,
+                 immediateInstallationBlock: @escaping () -> Void) -> Bool {
+        updates?.show(version: item.displayVersionString, stage: .installing)
+        // Sparkle keeps its normal scheduling, confirmation and install-on-quit behavior.
+        return false
+    }
+
+    func updater(_ updater: SPUUpdater, userDidMake choice: SPUUserUpdateChoice, forUpdate item: SUAppcastItem,
+                 state: SPUUserUpdateState) {
+        updates?.userChose(choice, version: item.displayVersionString, stage: state.stage)
+    }
+
+    func updaterDidNotFindUpdate(_ updater: SPUUpdater, error: Error) {
+        updates?.clear()
+    }
+
+    func userDidCancelDownload(_ updater: SPUUpdater) {
+        updates?.clear()
+    }
+
+    func updater(_ updater: SPUUpdater, didAbortWithError error: Error) {
+        updates?.clear()
     }
 
     func updaterShouldRelaunchApplication(_ updater: SPUUpdater) -> Bool {
@@ -204,6 +237,8 @@ private final class MenuDelegate: NSObject, NSApplicationDelegate, NSPopoverDele
             markIndicator?.cancel()
         }
         let count = model.current?.markers.count ?? 0
+        let pending = model.working ? nil : updates?.pending
+        button.setAccessibilityLabel(pending?.summary ?? "Repro")
         if recording {
             button.title = " " + model.elapsedLabel
             button.toolTip = "Repro · Right-click to mark a moment"
@@ -222,9 +257,9 @@ private final class MenuDelegate: NSObject, NSApplicationDelegate, NSPopoverDele
         } else {
             markIndicator = nil
             button.title = ""
-            button.toolTip = "Repro · " + model.status
+            button.toolTip = pending?.summary ?? ("Repro · " + model.status)
             button.contentTintColor = nil
-            let renderer = ImageRenderer(content: ReproMark().fill(.black, style: FillStyle(eoFill: true)).frame(width: 17, height: 17))
+            let renderer = ImageRenderer(content: ReproStatusMark(hasUpdate: pending != nil))
             renderer.scale = 2
             let image = renderer.nsImage
             image?.isTemplate = true

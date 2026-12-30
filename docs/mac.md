@@ -72,6 +72,8 @@ The [signed Mac app](https://designxdevelop.com/repro/) checks for updates autom
 - In the menu bar recorder, open **More options (…) → Check for Updates…**
 - With the library window active, choose **Repro → Check for Updates…** in the Mac menu bar.
 
-Sparkle shows the available update or tells you the app is current. Finish any recording or review first. If a background update is already downloading, the command becomes available again when it finishes. Repro defers automatic relaunch during capture, processing, active jobs and downloads.
+Starting with 1.3.2, a down arrow beside the menu bar icon flags a waiting update. Open the recorder to see the version. Choose **View…** for an available release or **Install…** when the recorder says **Update ready**. Sparkle opens the update window so you can confirm the installation. A prepared update also installs when you quit Repro.
+
+Finish any recording or review first. If a background update is downloading, the command becomes available again when it finishes. Repro defers automatic relaunch during capture, processing, active jobs and downloads.
 
 If you have an older version without the command, you can [download the signed Mac app](https://designxdevelop.com/repro/), quit Repro and replace the app in Applications. Your local workspace stays in Application Support. Local builds without a Sparkle public key omit the command. See the [release guide](releasing.md) for signing and publication.

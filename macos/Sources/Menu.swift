@@ -1,6 +1,46 @@
 import SwiftUI
 import ReproVisuals
 
+struct ReproStatusMark: View {
+    let hasUpdate: Bool
+
+    var body: some View {
+        HStack(spacing: 3) {
+            ReproMark().fill(.black, style: FillStyle(eoFill: true)).frame(width: 17, height: 17)
+            if hasUpdate {
+                Image(systemName: "arrow.down.circle.fill").font(.system(size: 12)).foregroundStyle(.black)
+            }
+        }
+    }
+}
+
+struct UpdateNotice: View {
+    let update: PendingUpdate
+    let check: () -> Void
+
+    var body: some View {
+        Button(action: check) {
+            HStack(spacing: 9) {
+                Image(systemName: update.ready ? "checkmark.circle.fill" : "arrow.down.circle.fill")
+                    .foregroundStyle(Color.coral)
+                Text(update.ready ? "Update ready" : "Update available")
+                    .fontWeight(.medium)
+                Text(update.version).foregroundStyle(.secondary).lineLimit(1)
+                Spacer(minLength: 4)
+                Text(update.ready ? "Install…" : "View…").fontWeight(.medium).foregroundStyle(Color.coral)
+            }
+            .font(.system(size: 13))
+            .padding(.horizontal, 16).frame(height: 38)
+            .background(Color.panel)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(update.summary)
+        .accessibilityHint("Opens the update window.")
+        .overlay(alignment: .bottom) { Divider() }
+    }
+}
+
 private struct ActionButton: ButtonStyle {
     @Environment(\.isEnabled) private var enabled
     func makeBody(configuration: Configuration) -> some View {
@@ -47,6 +87,10 @@ struct RecorderMenu: View {
     var body: some View {
         VStack(spacing: 0) {
             header
+            if !model.working, !model.screenRequested, choices.isEmpty, let updates, let pending = updates.pending {
+                UpdateNotice(update: pending, check: updates.checkForUpdates)
+                    .disabled(!updates.isEnabled)
+            }
             if model.phase == .reviewing, let take = model.current {
                 RecordingReview(model: model, take: take).id(take.id)
             } else if !choices.isEmpty, !model.screenRequested { connection }

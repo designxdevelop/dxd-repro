@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import ScreenCaptureKit
 import SwiftUI
 import Testing
@@ -618,8 +619,8 @@ struct RecorderTests {
         defer { f.remove() }
         let model = f.recorder()
         model.update(f.workspace(binding: f.id))
-        func render(_ label: String) throws {
-            let view = NSHostingView(rootView: RecorderMenu(model: model))
+        func render(_ label: String, updates: UpdateCommand? = nil) throws {
+            let view = NSHostingView(rootView: RecorderMenu(model: model, updates: updates))
             let size = view.fittingSize
             #expect(size.width == (model.phase == .reviewing ? 560 : 356))
             #expect((250...635).contains(size.height))
@@ -633,6 +634,11 @@ struct RecorderTests {
             try image.write(to: URL(fileURLWithPath: directory).appending(path: "menu-\(label).png"))
         }
         try render("ready")
+        let updates = UpdateCommand(availability: Just(true), recorderBusy: { model.working }) {}
+        updates.show(version: "1.3.2", stage: .notDownloaded)
+        try render("update-available", updates: updates)
+        updates.show(version: "1.3.2", stage: .installing)
+        try render("update-ready", updates: updates)
         model.choose(project: "Storefront")
         model.choose(delivery: .codex)
         model.source = .iphone
